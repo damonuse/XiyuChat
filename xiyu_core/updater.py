@@ -367,11 +367,15 @@ $ok = $false
 # 两个 rename 都是目录级操作，不碰单个文件，快且几乎不会失败。
 for ($i = 1; $i -le 3; $i++) {
   Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-  try {
-    Copy-Item -LiteralPath $srcRoot -Destination $stage -Recurse -Force -ErrorAction Stop
-  } catch {
-    Say ('stage failed: ' + $_)
-    Start-Sleep -Seconds 2
+  # 用 robocopy 铺目录：它自带逐文件重试（/R:5 /W:2），碰到杀软临时占用的文件会自己再试，
+# 不会像 Copy-Item 那样因为一个文件失败就整体抛异常。
+  $robo = Start-Process -FilePath "$env:SystemRoot\System32\robocopy.exe" `
+    -ArgumentList @("`"$srcRoot`"", "`"$stage`"", '/E', '/R:5', '/W:2', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') `
+    -NoNewWindow -Wait -PassThru
+  Say ('robocopy exit=' + $robo.ExitCode)
+  if ($robo.ExitCode -ge 8) {
+    Say 'stage failed: robocopy reported errors'
+    Start-Sleep -Seconds 3
     continue
   }
   Say ('attempt ' + $i + ': staged at ' + $stage)
@@ -418,7 +422,7 @@ Remove-Item -LiteralPath '%s' -Recurse -Force -ErrorAction SilentlyContinue
 %s
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 """ % (q(log), pid, pid, pid, q(tmp), q(zip_path), q(tmp), q(zip_path),
-       q(src), q(target), q(zip_path), q(tmp), launch_line)
+       q(target), q(src), q(zip_path), q(tmp), launch_line)
     with open(script, "w", encoding="utf-8", newline="\n") as f:
         f.write("\ufeff" + body)
     subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
