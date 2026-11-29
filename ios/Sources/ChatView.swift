@@ -8,6 +8,35 @@ struct Actor: Identifiable, Codable, Hashable {
     var greeting: String = ""
     var persona: String = ""
     var world: String = ""
+
+    init(id: UUID = UUID(), name: String, greeting: String = "", persona: String = "", world: String = "") {
+        self.id = id
+        self.name = name
+        self.greeting = greeting
+        self.persona = persona
+        self.world = world
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name, greeting, persona, world }
+
+    // 老版本存下来的 JSON 可能缺字段，缺了就用默认值，别让整份数据读不出来。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        name = (try? c.decode(String.self, forKey: .name)) ?? "角色"
+        greeting = (try? c.decode(String.self, forKey: .greeting)) ?? ""
+        persona = (try? c.decode(String.self, forKey: .persona)) ?? ""
+        world = (try? c.decode(String.self, forKey: .world)) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(greeting, forKey: .greeting)
+        try c.encode(persona, forKey: .persona)
+        try c.encode(world, forKey: .world)
+    }
 }
 
 struct Message: Identifiable, Codable, Hashable {
@@ -15,6 +44,31 @@ struct Message: Identifiable, Codable, Hashable {
     var role: String      // user / character
     var speaker: String
     var content: String
+
+    init(id: UUID = UUID(), role: String, speaker: String, content: String) {
+        self.id = id
+        self.role = role
+        self.speaker = speaker
+        self.content = content
+    }
+
+    enum CodingKeys: String, CodingKey { case id, role, speaker, content }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        role = (try? c.decode(String.self, forKey: .role)) ?? "character"
+        speaker = (try? c.decode(String.self, forKey: .speaker)) ?? ""
+        content = (try? c.decode(String.self, forKey: .content)) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(role, forKey: .role)
+        try c.encode(speaker, forKey: .speaker)
+        try c.encode(content, forKey: .content)
+    }
 }
 
 /// 从 AI 给的 JSON 里认出角色，兼容常见字段别名与批量格式。
@@ -56,6 +110,41 @@ struct Session: Identifiable, Codable, Hashable {
     var type: String      // single / group
     var members: [UUID]
     var messages: [Message]
+    /// 群聊专用的世界背景：群聊时所有角色共用这一份，角色自己的 world 不参与。
+    var world: String
+
+    init(id: UUID = UUID(), name: String, type: String, members: [UUID], messages: [Message], world: String = "") {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.members = members
+        self.messages = messages
+        self.world = world
+    }
+
+    enum CodingKeys: String, CodingKey { case id, name, type, members, messages, world }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        members = (try? c.decode([UUID].self, forKey: .members)) ?? []
+        messages = (try? c.decode([Message].self, forKey: .messages)) ?? []
+        world = (try? c.decode(String.self, forKey: .world)) ?? ""
+        let n = (try? c.decode(String.self, forKey: .name)) ?? ""
+        name = n.isEmpty ? "会话" : n
+        let t = (try? c.decode(String.self, forKey: .type)) ?? ""
+        type = t.isEmpty ? (members.count >= 2 ? "group" : "single") : t
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(type, forKey: .type)
+        try c.encode(members, forKey: .members)
+        try c.encode(messages, forKey: .messages)
+        try c.encode(world, forKey: .world)
+    }
 }
 
 let formatRule = """
@@ -71,9 +160,27 @@ let defaultGlobal = "你是一个沉浸式角色扮演引擎。始终以角色�
 
 let termsVersion = "1"
 
+/// 读本地存的列表：整份能解就整份用，个别条坏了就逐条救，实在不行才返回 nil。
+func decodeList<T: Decodable>(_ type: T.Type, from raw: String?) -> [T]? {
+    guard let raw = raw, !raw.isEmpty, let data = raw.data(using: .utf8) else { return nil }
+    if let ok = try? JSONDecoder().decode([T].self, from: data) { return ok }
+    guard let arr = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+    var out: [T] = []
+    for item in arr {
+        if let one = try? JSONSerialization.data(withJSONObject: item),
+           let v = try? JSONDecoder().decode(T.self, from: one) {
+            out.append(v)
+        }
+    }
+    return out.isEmpty ? nil : out
+}
+
 final class Store: ObservableObject {
-    @Published var actors: [Actor] = [] { didSet { save() } }
-    @Published var sessions: [Session] = [] { didSet { save() } }
+    @Published var actors: [Actor] = [] { didSet { scheduleSave() } }
+    @Published var sessions: [Session] = [] { didSet { scheduleSave() } }
+    /// 数据落到沙盒文件里，不再塞 UserDefaults —— 群聊聊久了整份 JSON 能到几 MB，
+    /// UserDefaults 写大块数据会失败/被系统丢掉，表现出来就是重启后聊天记录回退。
+    private var saveWork: DispatchWorkItem?
     @Published var busy = false
     @Published var typingName: String? = nil
     @Published var errorText: String? = nil
@@ -85,14 +192,14 @@ final class Store: ObservableObject {
 
     init() {
         let d = UserDefaults.standard
-        if let raw = d.string(forKey: "actors"), let data = raw.data(using: .utf8),
-           let list = try? JSONDecoder().decode([Actor].self, from: data) {
-            actors = list
-        }
-        if let raw = d.string(forKey: "sessions"), let data = raw.data(using: .utf8),
-           let list = try? JSONDecoder().decode([Session].self, from: data) {
-            sessions = list
-        }
+        // 先读沙盒文件（当前格式），文件没有或读不出来再退回旧的 UserDefaults 数据。
+        var loadedActors = loadFile(Actor.self, "actors")
+        var loadedSessions = loadFile(Session.self, "sessions")
+        if loadedActors == nil { loadedActors = decodeList(Actor.self, from: d.string(forKey: "actors")) }
+        if loadedSessions == nil { loadedSessions = decodeList(Session.self, from: d.string(forKey: "sessions")) }
+        if let l = loadedActors { actors = l }
+        if let l = loadedSessions { sessions = l }
+        repairOrphans()
         if actors.isEmpty && !d.bool(forKey: "seeded") {
             let a = Actor(name: "戏语",
                           greeting: "（放下手里的书，抬头笑了笑）你来了，坐吧。今天想聊点什么？",
@@ -105,16 +212,72 @@ final class Store: ObservableObject {
             sessions = [Session(name: a.name, type: "single", members: [a.id], messages: msgs)]
             d.set(true, forKey: "seeded")
         }
+        // init 里给属性赋值不会触发 didSet，这里必须手动落盘一次，
+        // 否则默认角色 / 补回来的角色只留在内存里，退出就没了。
+        saveNow()
     }
 
-    private func save() {
+    /// 会话里还留着消息，但对应的角色已经不在了（旧版本数据或早期 bug 造成的），
+    /// 按会话名 / 说话人名字把角色补回来，聊天记录就还能看。
+    private func repairOrphans() {
+        let missing = sessions.flatMap { $0.members }.filter { actorBy($0) == nil }
+        if missing.isEmpty { return }
+        var seen = Set<String>()
+        var candidates: [String] = []
+        for s in sessions {
+            for m in s.messages where m.role == "character" {
+                if !m.speaker.isEmpty && !seen.contains(m.speaker) {
+                    seen.insert(m.speaker)
+                    candidates.append(m.speaker)
+                }
+            }
+        }
+        var used = Set<UUID>()
+        for id in missing where !used.contains(id) {
+            used.insert(id)
+            let nm = candidates.isEmpty ? "角色" : candidates.removeFirst()
+            actors.append(Actor(id: id, name: nm, greeting: "", persona: ""))
+        }
+    }
+
+    private var storeDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Xiyu", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func fileURL(_ name: String) -> URL {
+        storeDir.appendingPathComponent(name + ".json")
+    }
+
+    private func loadFile<T: Decodable>(_ type: T.Type, _ name: String) -> [T]? {
+        guard let data = try? Data(contentsOf: fileURL(name)),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return decodeList(type, from: text)
+    }
+
+    /// 打字/流式回复期间 didSet 会连续触发，合并成一次落盘，避免每条消息都全量序列化。
+    private func scheduleSave() {
+        saveWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.saveNow() }
+        saveWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
+    }
+
+    func saveNow() {
+        let enc = JSONEncoder()
+        guard let aData = try? enc.encode(actors), let sData = try? enc.encode(sessions) else { return }
+        do {
+            try aData.write(to: fileURL("actors"), options: .atomic)
+            try sData.write(to: fileURL("sessions"), options: .atomic)
+            return
+        } catch {
+            // 文件写失败（磁盘满之类）再退回 UserDefaults，至少别把数据丢了。
+        }
         let d = UserDefaults.standard
-        if let data = try? JSONEncoder().encode(actors) {
-            d.set(String(data: data, encoding: .utf8), forKey: "actors")
-        }
-        if let data = try? JSONEncoder().encode(sessions) {
-            d.set(String(data: data, encoding: .utf8), forKey: "sessions")
-        }
+        d.set(String(data: aData, encoding: .utf8), forKey: "actors")
+        d.set(String(data: sData, encoding: .utf8), forKey: "sessions")
     }
 
     func actorBy(_ id: UUID) -> Actor? { actors.first { $0.id == id } }
@@ -130,7 +293,7 @@ final class Store: ObservableObject {
         return s.members.compactMap { actorBy($0) }
     }
 
-    func addSession(name: String, members: [UUID], type: String) {
+    func addSession(name: String, members: [UUID], type: String, world: String = "") {
         var msgs: [Message] = []
         for id in members {
             if let a = actorBy(id), !a.greeting.isEmpty {
@@ -143,7 +306,7 @@ final class Store: ObservableObject {
         } else {
             title = name.isEmpty ? (actorBy(members.first ?? UUID())?.name ?? "会话") : name
         }
-        sessions.insert(Session(name: title, type: type, members: members, messages: msgs), at: 0)
+        sessions.insert(Session(name: title, type: type, members: members, messages: msgs, world: world), at: 0)
     }
 
     var groups: [Session] {
@@ -283,10 +446,20 @@ final class Store: ObservableObject {
         var parts: [String] = []
         let gp = globalPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !gp.isEmpty { parts.append("【全局规则】\n" + gp) }
-        let world = c.world.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !world.isEmpty { parts.append("【世界背景】\n" + world) }
+        let group = session.type == "group"
+        if group {
+            // 群聊共用会话自己的世界设定，角色的个人 world 不带，免得各说各的世界。
+            let w = session.world.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !w.isEmpty {
+                parts.append("【世界背景】\n" + w +
+                             "\n同场所有人共用这一个世界，时代、地点、规则、当下处境都以此为准；任何成员的个人设定如果和这里冲突，一律以本世界背景为准。")
+            }
+        } else {
+            let w = c.world.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !w.isEmpty { parts.append("【世界背景】\n" + w) }
+        }
         parts.append("【你的身份】\n你叫「\(c.name)」。你的角色设定：\n\(c.persona)")
-        if session.type == "group" {
+        if group {
             let others = session.members.compactMap { actorBy($0) }.filter { $0.id != c.id }
             var lines: [String] = ["【同场角色】这轮对话里还有：\(others.isEmpty ? "无" : others.map { $0.name }.joined(separator: "、"))。"]
             for o in others {
@@ -548,12 +721,19 @@ struct ChatView: View {
     @State private var showNew = false
     @State private var showSettings = false
     @AppStorage("terms_version") private var agreedVersion = ""
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        if agreedVersion == termsVersion {
-            mainBody
-        } else {
-            TermsView(onAgree: { agreedVersion = termsVersion })
+        Group {
+            if agreedVersion == termsVersion {
+                mainBody
+            } else {
+                TermsView(onAgree: { agreedVersion = termsVersion })
+            }
+        }
+        // 切到后台或被系统收走之前立刻落盘，别让最后几条消息卡在那 0.5 秒的延迟里。
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { store.saveNow() }
         }
     }
 
@@ -637,6 +817,8 @@ struct NewSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var selected: Set<UUID> = []
+    @State private var world = ""
+    @State private var showImport = false
 
     var body: some View {
         NavigationStack {
@@ -645,6 +827,16 @@ struct NewSessionView: View {
                     TextField("群聊名称（可留空）", text: $name)
                 } header: {
                     Text("名称")
+                }
+                Section {
+                    TextEditor(text: $world).frame(minHeight: 80)
+                } header: {
+                    Text("世界背景（所有成员共用）")
+                } footer: {
+                    Text("写清时代、地点、规则和当下的处境。群聊里大家只认这一份设定，角色自己的人设里如果写了别的世界，以这里为准。")
+                }
+                Section {
+                    Button("导入 JSON（角色 + 世界背景）") { showImport = true }
                 }
                 Section {
                     ForEach(store.actors) { a in
@@ -668,14 +860,101 @@ struct NewSessionView: View {
                     Button("创建") {
                         let ids = store.actors.filter { selected.contains($0.id) }.map { $0.id }
                         if ids.count < 2 { return }
-                        store.addSession(name: name, members: ids, type: "group")
+                        store.addSession(name: name, members: ids, type: "group", world: world)
                         dismiss()
                     }
                     .disabled(selected.count < 2)
                 }
             }
+            .sheet(isPresented: $showImport) {
+                ImportGroupView { w, list in
+                    if let w = w, !w.isEmpty { world = w }
+                    for a in list {
+                        store.actors.append(a)
+                        selected.insert(a.id)
+                    }
+                }
+            }
         }
     }
+}
+
+/// 群聊导入：贴着 characters 数组 + world，一次把角色和世界背景都带进来。
+struct ImportGroupView: View {
+    var onDone: (String?, [Actor]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var raw = ""
+    @State private var message = ""
+    @State private var showPicker = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Button("从文件选择 .json") { showPicker = true }
+                    TextEditor(text: $raw)
+                        .frame(minHeight: 220)
+                        .disableAutocorrection(true)
+                        .autocapitalization(.none)
+                } header: {
+                    Text("粘贴 JSON")
+                } footer: {
+                    Text("格式：{\"world\": \"…\", \"characters\": [{\"name\": \"…\", \"persona\": \"…\"}]}。没有 world 就只导入角色，世界背景留空自己写。")
+                }
+                if !message.isEmpty {
+                    Section { Text(message).font(.footnote).foregroundColor(.red) }
+                }
+            }
+            .navigationTitle("导入群聊")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("导入") {
+                        let list = actorsFromJSON(raw)
+                        let world = groupWorldFromJSON(raw)
+                        if list.isEmpty && world == nil {
+                            message = "没认出内容，至少要有一个角色或一段 world"
+                            return
+                        }
+                        onDone(world, list)
+                        dismiss()
+                    }
+                }
+            }
+            .fileImporter(isPresented: $showPicker, allowedContentTypes: [.json, .text, .plainText],
+                          allowsMultipleSelection: false) { result in
+                guard case .success(let urls) = result, let url = urls.first else { return }
+                let ok = url.startAccessingSecurityScopedResource()
+                defer { if ok { url.stopAccessingSecurityScopedResource() } }
+                if let s = try? String(contentsOf: url, encoding: .utf8) {
+                    raw = s
+                } else {
+                    message = "这个文件读不出来，换一个 UTF-8 的 .json 试试"
+                }
+            }
+        }
+    }
+}
+
+/// 从群聊 JSON 里取世界背景，兼容 world / 世界 / 背景 / scene。
+func groupWorldFromJSON(_ raw: String) -> String? {
+    var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.hasPrefix("```") {
+        var lines = text.components(separatedBy: .newlines)
+        lines.removeFirst()
+        if let last = lines.last, last.hasPrefix("```") { lines.removeLast() }
+        text = lines.joined(separator: "\n")
+    }
+    guard let data = text.data(using: .utf8),
+          let d = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+    for k in ["world", "世界", "背景", "scene"] {
+        if let v = d[k] as? String, !v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return v
+        }
+    }
+    return nil
 }
 
 struct ActorsView: View {

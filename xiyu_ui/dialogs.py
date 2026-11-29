@@ -635,6 +635,25 @@ def parse_characters_json(raw):
     return out
 
 
+def parse_group_world(raw):
+    """群聊 JSON 里的公共世界背景（world / 世界 / 背景 / scene），没有就返回空串。"""
+    if not isinstance(raw, str):
+        return ""
+    t = raw.strip().lstrip("\ufeff")
+    if t.startswith("```"):
+        lines = t.splitlines()[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        t = "\n".join(lines).strip()
+    try:
+        data = json.loads(t)
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return _first_of(data, "world", "世界", "背景", "scene")
+
+
 def parse_character_json(raw):
     """取第一个角色，返回 name/greeting/persona/world。"""
     got = parse_characters_json(raw)
@@ -872,6 +891,10 @@ class CharacterDialog(tk.Toplevel):
         if not got:
             messagebox.showwarning("没认出角色", "检查 JSON 里每个角色有没有 name 字段。", parent=parent)
             return
+        gw = parse_group_world(raw)
+        if gw and hasattr(self, "txt_scene") and not self.txt_scene.get("1.0", "end").strip():
+            self.txt_scene.delete("1.0", "end")
+            self.txt_scene.insert("1.0", gw)
         new_ids = []
         for d in got:
             ch = storage.new_character(d["name"], d["greeting"], d["persona"],
@@ -880,9 +903,8 @@ class CharacterDialog(tk.Toplevel):
             new_ids.append(ch["id"])
         storage.save_characters(self.characters)
         self._fill_members(new_ids)
-        for c in getattr(self, "characters", []):
-            if c.get("id") in new_ids:
-                self.lb_members.see(self.characters.index(c))
+        if new_ids:
+            self.lb_members.see(len(self.characters) - 1)
 
     def _paste_group_json(self):
         win = tk.Toplevel(self)

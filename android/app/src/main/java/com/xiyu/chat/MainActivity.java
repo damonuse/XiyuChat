@@ -468,9 +468,18 @@ public class MainActivity extends Activity {
         EditText name = field("群聊名称（可留空）", "", 1);
         name.setSingleLine(true);
         box.addView(name);
-        box.addView(text("选择参与的角色（至少 2 个，构成群聊）", 12, false, C_SUB), wrapLp(12));
+
+        EditText world = field("世界背景（所有成员共用，可留空）", "", 3);
+        world.setSingleLine(false);
+        box.addView(world);
 
         final List<CheckBox> boxes = new ArrayList<>();
+        Button imp = button("导入 JSON（角色 + 世界背景）", false);
+        imp.setOnClickListener(v -> groupImportDialog(box, boxes, world));
+        box.addView(imp, wrapLp(8));
+
+        box.addView(text("选择参与的角色（至少 2 个，构成群聊）", 12, false, C_SUB), wrapLp(12));
+
         for (int i = 0; i < chars.length(); i++) {
             JSONObject c = chars.optJSONObject(i);
             if (c == null) continue;
@@ -522,6 +531,7 @@ public class MainActivity extends Activity {
                             s.put("type", "group");
                             String n = name.getText().toString().trim();
                             s.put("name", n.isEmpty() ? "群聊" : n);
+                            s.put("world", world.getText().toString().trim());
                             s.put("single_id", "");
                             for (String id : picked) {
                                 JSONObject c = findChar(id);
@@ -623,6 +633,75 @@ public class MainActivity extends Activity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /** 建群时导入：JSON 里的角色和世界背景一起带进来，导入的角色直接勾上。 */
+    private void groupImportDialog(LinearLayout box, List<CheckBox> boxes, EditText worldBox) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setPadding(dp(20), dp(12), dp(20), dp(4));
+        wrap.addView(text("粘贴 JSON：{\"world\": \"…\", \"characters\": [{…}]}。没有 world 也行，之后自己写。",
+                12, false, C_SUB), wrapLp(10));
+        EditText input = field("在这里粘贴 JSON", "", 7);
+        input.setSingleLine(false);
+        wrap.addView(input);
+        Button pick = button("从文件选择 .json", false);
+        pick.setOnClickListener(v -> pickJsonFile(input));
+        wrap.addView(pick, wrapLp(6));
+        ScrollView sc = new ScrollView(this);
+        sc.addView(wrap);
+        new AlertDialog.Builder(this)
+                .setTitle("导入群聊 JSON")
+                .setView(sc)
+                .setPositiveButton("导入", (d, w) -> {
+                    String raw = input.getText().toString();
+                    String gw = groupWorldOf(raw);
+                    if (!gw.isEmpty() && worldBox.getText().toString().trim().isEmpty()) {
+                        worldBox.setText(gw);
+                    }
+                    int before = chars.length();
+                    int added = importCharacters(raw);
+                    if (added == 0) {
+                        Toast.makeText(this, "没认出角色，检查 JSON 里有没有 name", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    saveData();
+                    for (int i = before; i < chars.length(); i++) {
+                        JSONObject c = chars.optJSONObject(i);
+                        if (c == null) continue;
+                        CheckBox cb = new CheckBox(this);
+                        cb.setText(c.optString("name"));
+                        cb.setTextSize(15);
+                        cb.setTag(c.optString("id"));
+                        cb.setChecked(true);
+                        boxes.add(cb);
+                        box.addView(cb);
+                    }
+                    Toast.makeText(this, "已导入 " + added + " 个角色并选中", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 从群聊 JSON 里取世界背景，兼容 world / 世界 / 背景 / scene。 */
+    private String groupWorldOf(String raw) {
+        try {
+            String t = raw == null ? "" : raw.trim();
+            if (t.startsWith("```")) {
+                int nl = t.indexOf('\n');
+                if (nl > 0) t = t.substring(nl + 1);
+                int end = t.lastIndexOf("```");
+                if (end > 0) t = t.substring(0, end);
+            }
+            JSONObject o = new JSONObject(t.trim());
+            String[] keys = {"world", "世界", "背景", "scene"};
+            for (String k : keys) {
+                String v = o.optString(k, "").trim();
+                if (!v.isEmpty()) return v;
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
     }
 
     private void pickJsonFile(EditText target) {
@@ -1172,8 +1251,19 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         String gp = prefs.getString("global_prompt", DEFAULT_GLOBAL).trim();
         if (!gp.isEmpty()) sb.append("【全局规则】\n").append(gp).append("\n\n");
-        String world = c.optString("world", "").trim();
-        if (!world.isEmpty()) sb.append("【世界背景】\n").append(world).append("\n\n");
+        String world;
+        if (group) {
+            // 群聊共用一个世界：只认会话自己的设定，角色个人 world 不参与。
+            world = curSession.optString("world", "").trim();
+            if (!world.isEmpty()) {
+                sb.append("【世界背景】\n").append(world)
+                        .append("\n同场所有人共用这一个世界，时代、地点、规则、当下处境都以此为准；")
+                        .append("任何成员的个人设定如果和这里冲突，一律以本世界背景为准。\n\n");
+            }
+        } else {
+            world = c.optString("world", "").trim();
+            if (!world.isEmpty()) sb.append("【世界背景】\n").append(world).append("\n\n");
+        }
         sb.append("【你的身份】\n你叫「").append(c.optString("name"))
                 .append("」。你的角色设定：\n").append(c.optString("persona").trim()).append("\n\n");
         if (group) {

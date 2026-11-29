@@ -22,15 +22,25 @@ def _clean_memory(text):
     return "\n".join(lines).strip()
 
 
-def build_system(character, config, others=None, is_group=False, memory_text=""):
+def build_system(character, config, others=None, is_group=False, memory_text="", scene=""):
     parts = []
     gp = (config.get("global_prompt") or "").strip()
     if gp:
         parts.append("【全局规则】\n" + gp)
 
-    world = (character.get("world") or "").strip() or (config.get("global_world") or "").strip()
-    if world:
-        parts.append("【世界背景】\n" + world)
+    scene = (scene or "").strip()
+    if is_group:
+        # 群聊共用一个世界：角色的个人世界背景一律不带，免得一个人荒野求生、一个人住公寓。
+        world = scene or (config.get("global_world") or "").strip()
+        if world:
+            parts.append("【世界背景】\n" + world +
+                         "\n同场所有人共用这一个世界，时代、地点、规则、当下处境都以此为准；"
+                         "任何成员的个人设定如果和这里冲突，一律以本世界背景为准。")
+    else:
+        world = ((character.get("world") or "").strip() or scene
+                 or (config.get("global_world") or "").strip())
+        if world:
+            parts.append("【世界背景】\n" + world)
 
     parts.append("【你的身份】\n你叫「%s」。你的角色设定：\n%s"
                  % (character.get("name", ""), (character.get("prompt") or "").strip()))
@@ -63,11 +73,9 @@ def build_messages(session, character, history, user_text, config, all_chars, me
             if c and c["id"] != character["id"]:
                 others.append(c)
 
-    messages = [{"role": "system",
-                 "content": build_system(character, config, others, is_group, memory_text)}]
     scene = (session.get("scene") or "").strip()
-    if scene:
-        messages[0]["content"] = "【场景设定】\n" + scene + "\n\n" + messages[0]["content"]
+    messages = [{"role": "system",
+                 "content": build_system(character, config, others, is_group, memory_text, scene)}]
 
     limit = max(2, int(config.get("context_turns", 20) or 20)) * 2
     trimmed = history[-limit:] if limit > 0 else history
