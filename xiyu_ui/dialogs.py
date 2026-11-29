@@ -918,16 +918,13 @@ class CharacterDialog(tk.Toplevel):
         _wheel_bind(body, cvs)
 
     def _accept_bulk(self, raw):
-        """JSON 里一次给了多个角色：不走"填表保存一个"，整批交给主窗口建角色（有 world 就直接成群聊）。"""
+        """JSON 里一次给了多个角色：不走"填表保存一个"，整批交给主窗口建角色（有 world 就直接成群聊）。
+        返回 True 时由调用方负责关窗（先关粘贴窗再关自己，避免父窗已销毁导致 TclError）。"""
         got = parse_characters_json(raw)
         if len(got) <= 1:
             return False
         self.bulk = got
         self.group_world = parse_group_world(raw)
-        try:
-            self.destroy()
-        except Exception:
-            pass
         return True
 
     def _paste_json(self):
@@ -951,6 +948,7 @@ class CharacterDialog(tk.Toplevel):
             raw = txt.get("1.0", "end")
             if self._accept_bulk(raw):
                 win.destroy()
+                self.destroy()
                 return
             got = parse_character_json(raw)
             if not got:
@@ -998,6 +996,7 @@ class CharacterDialog(tk.Toplevel):
         if not raw:
             return
         if self._accept_bulk(raw):
+            self.destroy()
             return
         got = parse_character_json(raw)
         if not got:
