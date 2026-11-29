@@ -1287,7 +1287,11 @@ public class MainActivity extends Activity {
                         .append(clip(o.optString("persona"), 60)).append("\n");
             }
             sb.append("你要始终清楚自己是谁，只以「").append(c.optString("name"))
-                    .append("」的身份说话和行动，绝不代替其他角色发言，也不要合并多个角色的话。\n\n");
+                    .append("」的身份说话和行动，绝不代替其他角色发言，也不要合并多个角色的话。\n");
+            sb.append("所有人都在同一个世界里，彼此看得见、听得见对方说了什么、做了什么。")
+                    .append("聊天记录里以「名字：」开头的是别人说的话，是真实发生在这场景里的事，")
+                    .append("不是你的台词；轮到你时就顺着刚才的话往下接，")
+                    .append("该回应谁就回应谁，不能装没听见，也不能把别人的经历、别人的话当成自己的。\n\n");
         }
         sb.append(FORMAT_RULE);
         return sb.toString();
@@ -1295,10 +1299,12 @@ public class MainActivity extends Activity {
 
     private JSONArray buildMessages(JSONObject c) throws Exception {
         boolean group = "group".equals(curSession.optString("type"));
+        String myName = c.optString("name");
         JSONArray all = msgs();
         JSONArray out = new JSONArray();
         int limit = Math.max(2, 20) * 2;
         int from = Math.max(0, all.length() - limit);
+        String lastOther = "";
         for (int i = from; i < all.length(); i++) {
             JSONObject m = all.optJSONObject(i);
             if (m == null) continue;
@@ -1310,10 +1316,16 @@ public class MainActivity extends Activity {
                 o.put("role", "user");
                 o.put("content", group ? "用户：" + content : content);
             } else if ("character".equals(role)) {
-                o.put("role", "assistant");
-                o.put("content", group
-                        ? m.optString("speaker", c.optString("name")) + "：" + content
-                        : content);
+                String sp = m.optString("speaker", myName);
+                // 别人的台词走 user 侧：塞进 assistant 会被模型当成自己刚说过的话
+                if (group && !sp.equals(myName)) {
+                    o.put("role", "user");
+                    o.put("content", sp + "：" + content);
+                    lastOther = sp;
+                } else {
+                    o.put("role", "assistant");
+                    o.put("content", content);
+                }
             } else {
                 continue;
             }
@@ -1326,7 +1338,8 @@ public class MainActivity extends Activity {
             JSONObject last = all.length() > 0 ? all.optJSONObject(all.length() - 1) : null;
             String tail = last != null && "user".equals(last.optString("role"))
                     ? last.optString("content") : "";
-            String hint = "【现在轮到你（" + c.optString("name") + "）回应刚才的对话。只写你自己的一条回复："
+            String who = lastOther.isEmpty() ? "" : "刚才最后说话的是「" + lastOther + "」，";
+            String hint = "【" + who + "现在轮到你（" + myName + "）回应刚才的对话。只写你自己的一条回复："
                     + "台词用正文，动作/神态/心理/场景一律用（）包住。不要写其他角色的台词，不要写用户的话。】";
             tip.put("content", tail.isEmpty() ? hint : tail + "\n\n" + hint);
             out.put(tip);

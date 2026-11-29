@@ -466,6 +466,7 @@ final class Store: ObservableObject {
                 lines.append("- \(o.name)：\(clip(o.persona, 60))")
             }
             lines.append("你要始终清楚自己是谁，只以「\(c.name)」的身份说话和行动，绝不代替其他角色发言，也不要合并多个角色的话。")
+            lines.append("所有人都在同一个世界里，彼此看得见、听得见对方说了什么、做了什么。聊天记录里以「名字：」开头的是别人说的话，是真实发生在这场景里的事，不是你的台词；轮到你时就顺着刚才的话往下接，该回应谁就回应谁，不能装没听见，也不能把别人的经历、别人的话当成自己的。")
             parts.append(lines.joined(separator: "\n"))
         }
         parts.append(formatRule)
@@ -475,6 +476,7 @@ final class Store: ObservableObject {
     func buildMessages(_ c: Actor, session: Session) -> [[String: String]] {
         let group = session.type == "group"
         var out: [[String: String]] = []
+        var lastOther = ""
         let trimmed = session.messages.suffix(40)
         for m in trimmed {
             let content = m.content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -482,14 +484,20 @@ final class Store: ObservableObject {
             if m.role == "user" {
                 out.append(["role": "user", "content": group ? "用户：\(content)" : content])
             } else if m.role == "character" {
-                out.append(["role": "assistant",
-                            "content": group ? "\(m.speaker)：\(content)" : content])
+                // 别人的台词走 user 侧：塞进 assistant 会被模型当成自己刚说过的话
+                if group && m.speaker != c.name {
+                    out.append(["role": "user", "content": "\(m.speaker)：\(content)"])
+                    lastOther = m.speaker
+                } else {
+                    out.append(["role": "assistant", "content": content])
+                }
             }
         }
         if group {
             let last = session.messages.last
             let tail = (last?.role == "user") ? (last?.content ?? "") : ""
-            let hint = "【现在轮到你（\(c.name)）回应刚才的对话。只写你自己的一条回复：台词用正文，动作/神态/心理/场景一律用（）包住。不要写其他角色的台词，不要写用户的话。】"
+            let who = lastOther.isEmpty ? "" : "刚才最后说话的是「\(lastOther)」，"
+            let hint = "【\(who)现在轮到你（\(c.name)）回应刚才的对话。只写你自己的一条回复：台词用正文，动作/神态/心理/场景一律用（）包住。不要写其他角色的台词，不要写用户的话。】"
             out.append(["role": "user", "content": tail.isEmpty ? hint : tail + "\n\n" + hint])
         }
         return out

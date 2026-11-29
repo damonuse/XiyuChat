@@ -303,3 +303,26 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 ### 待确认
 
 - 「静默更新」目前定义为：**开机自启（`--tray`）启动时**若开关打开且策略允许，则后台下载 + 自动替换 + 以 `--tray` 重启；非自启启动只出提示条。用户尚未回话。
+
+---
+
+## 16. 群聊里角色之间互相可见（2026-11-29 第三轮）
+
+问题：同一轮里，前面角色说的话在后面角色眼里是 `assistant` 消息，模型会把它当成"我说的"，于是不知道自己同场还有人，接话牛头不对马嘴。
+
+改法（三端一致）：**"我"的台词才是 assistant，别人的台词一律走 user 侧并带「名字：」前缀。**
+
+- 桌面端 `engine.build_messages`：
+  - `user` 消息 → `role=user`，群聊前缀「用户：」；
+  - `character` 消息：`speaker_id` 等于自己的 id → `role=assistant`（纯正文）；否则 → `role=user`，内容 `"名字：正文"`，并记下 `last_other`；
+  - 没有 `speaker_id` 的旧记录退化成按 `speaker_name` 和自己名字比对。
+  - 末尾提示改成「刚才最后说话的是「X」，现在轮到你（Y）回应…」。
+  - `build_system` 的【同场角色】多一段：所有人同处一个世界、彼此看得见听得见，`「名字：」`开头的是别人的话不是你的，要接着刚才的话回应，不能把别人的经历当成自己的。
+- Android `MainActivity.buildMessages`：同样逻辑（消息里只有 `speaker` 名字，按名字比对，和自己同名 → assistant，否则 → user + 前缀）。`buildSystem` 追加同一段话。
+- iOS `ChatView.buildMessages`：同上，`m.speaker != c.name` 时走 user 侧。
+
+验证（桌面端离线跑 `build_messages`）：甲/乙二人群聊，历史 = 用户「今晚住哪儿？」→ 甲「睡柴房就行」→ 乙「我出钱，开两间」。
+- 甲的上下文：`user: 用户：今晚住哪儿？` / `assistant: 睡柴房就行。` / `user: 乙：我出钱，开两间。` / `user: 【刚才最后说话的是「乙」，现在轮到你（甲）…】`
+- 乙的上下文：`user: 用户：…` / `user: 甲：睡柴房就行。` / `assistant: 我出钱，开两间。` / `user: 【…「甲」…轮到你（乙）…】`
+
+也就是说两个人都能在自己的上下文里看到对方原话，并知道那句不是自己说的。

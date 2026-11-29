@@ -52,6 +52,10 @@ def build_system(character, config, others=None, is_group=False, memory_text="",
             lines.append("- %s：%s" % (o.get("name", ""), _clip(o.get("prompt", ""), 60)))
         lines.append("你要始终清楚自己是谁，只以「%s」的身份说话和行动，"
                      "绝不代替其他角色发言，也不要合并多个角色的话。" % character.get("name", ""))
+        lines.append("所有人都在同一个世界里，彼此看得见、听得见对方说了什么、做了什么。"
+                     "聊天记录里以「名字：」开头的是别人说的话，是真实发生在这场景里的事，"
+                     "不是你的台词；轮到你时就顺着刚才的话往下接，"
+                     "该回应谁就回应谁，不能装没听见，也不能把别人的经历、别人的话当成自己的。")
         parts.append("\n".join(lines))
 
     mem = _clean_memory(memory_text)
@@ -80,6 +84,9 @@ def build_messages(session, character, history, user_text, config, all_chars, me
     limit = max(2, int(config.get("context_turns", 20) or 20)) * 2
     trimmed = history[-limit:] if limit > 0 else history
 
+    own_id = character.get("id", "")
+    own_name = character.get("name", "")
+    last_other = ""
     for m in trimmed:
         role = m.get("role")
         if role not in ("user", "character"):
@@ -90,16 +97,25 @@ def build_messages(session, character, history, user_text, config, all_chars, me
         if role == "user":
             messages.append({"role": "user",
                              "content": ("用户：" + content) if is_group else content})
+            continue
+
+        speaker = m.get("speaker_name") or m.get("speaker") or own_name
+        sid = m.get("speaker_id") or ""
+        mine = (sid == own_id) if (sid and own_id) else (speaker == own_name)
+        if is_group and not mine:
+            # 别人的台词必须当成"用户侧"的对话记录，不能塞进 assistant，
+            # 否则模型会把别人的话当成自己刚说过的，出现串戏、各说各的。
+            messages.append({"role": "user", "content": "%s：%s" % (speaker, content)})
+            last_other = speaker
         else:
-            speaker = m.get("speaker_name") or character.get("name", "")
-            messages.append({"role": "assistant",
-                             "content": ("%s：%s" % (speaker, content)) if is_group else content})
+            messages.append({"role": "assistant", "content": content})
 
     if is_group:
         tail = (user_text or "").strip()
-        tip = ("【现在轮到你（%s）回应刚才的对话。只写你自己的一条回复：台词用正文，"
+        who = ("刚才最后说话的是「%s」，" % last_other) if last_other else ""
+        tip = ("【%s现在轮到你（%s）回应刚才的对话。只写你自己的一条回复：台词用正文，"
                "动作/神态/心理/场景一律用（）包住。不要写其他角色的台词，不要写用户的话。】"
-               % character.get("name", ""))
+               % (who, own_name))
         content = (tail + "\n\n" + tip) if tail else tip
     else:
         content = user_text or "（继续）"
