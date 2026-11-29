@@ -404,6 +404,9 @@ class App:
     def _create_character(self):
         dlg = CharacterDialog(self.root, self.chars)
         self.root.wait_window(dlg)
+        if getattr(dlg, "bulk", None):
+            self._bulk_import(dlg.bulk, getattr(dlg, "group_world", ""))
+            return
         data = dlg.result
         if not data:
             return
@@ -425,11 +428,37 @@ class App:
         self.open_session(s["id"])
         self.lbl_input_tip.configure(text="已创建「%s」" % ch["name"])
 
-    def _create_group(self):
-        if len(self.chars) < 2:
-            messagebox.showinfo("提示", "群聊需要至少两个已创建的角色。请先创建角色。",
-                                parent=self.root)
+    def _bulk_import(self, items, world=""):
+        """一次导入多个角色；两个以上且带 world 的，直接建好群聊并打开。"""
+        created = []
+        for d in items:
+            ch = storage.new_character(d["name"], d["greeting"], d["persona"],
+                                       d["world"], bool(d["world"]))
+            self.chars.append(ch)
+            created.append(ch)
+        storage.save_characters(self.chars)
+        if not created:
             return
+        if len(created) >= 2:
+            world = (world or "").strip()
+            first_line = world.splitlines()[0].strip() if world else ""
+            name = first_line[:18] or ("群聊 · " + created[0]["name"] + " 等 %d 人" % len(created))
+            self._do_create_group({"kind": "group", "name": name,
+                                   "member_ids": [c["id"] for c in created], "scene": world})
+            self.lbl_input_tip.configure(text="已导入 %d 个角色，群聊「%s」建好了" % (len(created), name))
+            return
+        ch = created[0]
+        s = storage.new_single_session(ch)
+        self.sessions.append(s)
+        storage.save_sessions(self.sessions)
+        msgs = [storage.make_message("character", ch["greeting"], ch["id"], ch["name"])]
+        storage.save_messages(s["id"], msgs)
+        self.loaded[s["id"]] = msgs
+        self._refresh_sidebar()
+        self.open_session(s["id"])
+        self.lbl_input_tip.configure(text="已创建「%s」" % ch["name"])
+
+    def _create_group(self):
         dlg = CharacterDialog(self.root, self.chars, group_mode=True)
         self.root.wait_window(dlg)
         if dlg.result and dlg.result.get("kind") == "group":

@@ -771,6 +771,8 @@ class CharacterDialog(tk.Toplevel):
         self.characters = characters
         self.edit = edit
         self.result = None
+        self.bulk = None          # JSON 里一次给了多个角色时，整批交给主窗口创建
+        self.group_world = ""
         self.group_mode = bool(group_mode) or (edit is None and False)
         self.title("编辑角色" if edit else ("新建群聊" if group_mode else "创建角色"))
         self.configure(bg=C_CARD)
@@ -790,6 +792,10 @@ class CharacterDialog(tk.Toplevel):
         tk.Label(self, text="角色的话会被严格按人设回复；动作、神态用中文括号（）表达。"
                  if not group_mode else "把多个已创建的角色放进同一个房间，他们会依次各自发言。",
                  bg=C_CARD, fg=C_TEXT_SUB, font=font(9), anchor="w").pack(fill="x", padx=pad)
+        if not group_mode:
+            tk.Label(self, text="贴一个 characters 数组（可带 world）就能一次导入全部角色，两个以上会自动建成群聊。",
+                     bg=C_CARD, fg=C_TEXT_SUB, font=font(9), anchor="w",
+                     wraplength=560, justify="left").pack(fill="x", padx=pad)
 
         if not group_mode:
             jbar = tk.Frame(self, bg=C_CARD)
@@ -911,6 +917,19 @@ class CharacterDialog(tk.Toplevel):
         self._toggle_adv()
         _wheel_bind(body, cvs)
 
+    def _accept_bulk(self, raw):
+        """JSON 里一次给了多个角色：不走"填表保存一个"，整批交给主窗口建角色（有 world 就直接成群聊）。"""
+        got = parse_characters_json(raw)
+        if len(got) <= 1:
+            return False
+        self.bulk = got
+        self.group_world = parse_group_world(raw)
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        return True
+
     def _paste_json(self):
         win = tk.Toplevel(self)
         win.title("粘贴角色 JSON")
@@ -919,7 +938,7 @@ class CharacterDialog(tk.Toplevel):
         win.grab_set()
         tk.Label(win, text="把 AI 生成的 JSON 粘贴到下面", bg=C_CARD, fg=C_TEXT,
                  font=font(11, bold=True), anchor="w").pack(fill="x", padx=16, pady=(14, 4))
-        tk.Label(win, text="支持 name / greeting / persona / world，也支持 characters 数组（取第一个）",
+        tk.Label(win, text="支持 name / greeting / persona / world；给 characters 数组就一次全部导入",
                  bg=C_CARD, fg=C_TEXT_SUB, font=font(9), anchor="w").pack(fill="x", padx=16)
         holder = tk.Frame(win, bg=C_LINE, padx=1, pady=1)
         holder.pack(fill="both", expand=True, padx=16, pady=10)
@@ -929,7 +948,11 @@ class CharacterDialog(tk.Toplevel):
         txt.focus_force()
 
         def do_parse():
-            got = parse_character_json(txt.get("1.0", "end"))
+            raw = txt.get("1.0", "end")
+            if self._accept_bulk(raw):
+                win.destroy()
+                return
+            got = parse_character_json(raw)
             if not got:
                 messagebox.showwarning("没认出角色", "检查 JSON 里有没有 name 字段。", parent=win)
                 return
@@ -974,6 +997,8 @@ class CharacterDialog(tk.Toplevel):
         raw = self._pick_json_text()
         if not raw:
             return
+        if self._accept_bulk(raw):
+            return
         got = parse_character_json(raw)
         if not got:
             messagebox.showwarning("没认出角色", "这个文件里没找到 name 字段。", parent=self)
@@ -998,6 +1023,8 @@ class CharacterDialog(tk.Toplevel):
         if gw and hasattr(self, "txt_scene") and not self.txt_scene.get("1.0", "end").strip():
             self.txt_scene.delete("1.0", "end")
             self.txt_scene.insert("1.0", gw)
+        if gw and hasattr(self, "v_gname") and not self.v_gname.get().strip():
+            self.v_gname.set(gw.splitlines()[0].strip()[:18])
         new_ids = []
         for d in got:
             ch = storage.new_character(d["name"], d["greeting"], d["persona"],

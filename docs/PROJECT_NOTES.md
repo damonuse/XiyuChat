@@ -326,3 +326,25 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 - 乙的上下文：`user: 用户：…` / `user: 甲：睡柴房就行。` / `assistant: 我出钱，开两间。` / `user: 【…「甲」…轮到你（乙）…】`
 
 也就是说两个人都能在自己的上下文里看到对方原话，并知道那句不是自己说的。
+
+---
+
+## 17. 桌面端：一次导入多个角色 / 直接载入 JSON 成群聊（2026-11-29 第四轮）
+
+用户实机反馈两条：①「Windows 端没法多次载入角色」；②「不是应该能直接载入 JSON 变成一个群聊吗？怎么没做进去？」。查因：功能其实在（33997a5 起三端都有群聊 JSON 导入），但桌面端的入口是"创建角色 → 粘贴 JSON"，而 parse_character_json 只取第一个角色；主界面「＋ 新建群聊」在角色不足 2 个时直接弹提示拦住，用户拿一个 world+characters 的 JSON 无处可去。
+
+改法（只动桌面端，Android/iOS 原本就在新建群聊页有完整导入）：
+
+- xiyu_ui/dialogs.py
+  - CharacterDialog 新增 ulk / group_world 两个属性；新增 _accept_bulk(raw)：用 parse_characters_json 解析，**≥2 个角色时不填表，整批交给主窗口**，顺手 parse_group_world 取公共世界，然后关掉对话框。
+  - _paste_json 与 _import_json_file 都先走 _accept_bulk，单个角色仍旧回填表单（原行为不变）。
+  - 创建角色页加一行说明："贴一个 characters 数组（可带 world）就能一次导入全部角色，两个以上会自动建成群聊"。
+  - 群聊对话框 _add_group_members：JSON 带 world 时，若房间名为空则自动填 world 第一行（截 18 字），场景框同样自动填。该入口本来就可反复点，多次导入会不断追加成员并选中。
+- xiyu_ui/app.py
+  - _create_character 里检查 dlg.bulk，有就交给新方法 _bulk_import(items, world)。
+  - _bulk_import：逐个 storage.new_character 落盘 → save_characters；**≥2 个就调 _do_create_group**（房间名 = world 首行，没 world 则"群聊 · 首角色 等 N 人"，members 是全部新角色，scene=world），直接 open_session 打开；只有 1 个时按普通单聊建会话。
+  - 删掉 _create_group 里"角色不足 2 个就 return"的拦截——群聊对话框自己会提示"至少选两个角色"，而且里面就能导入成员，不该先拦在门外。
+
+验证：批量 JSON {"world":"架空学院…","characters":[甲,乙]} → parse_characters_json 返回 2、parse_group_world 返回 world；两个文件 py_compile 通过。GUI 全流程需在打包后的实机确认（开发机不便抢用户正在用的窗口）。
+
+已知未处理：parse_character_json（单角色路径）语义未变，单角色 JSON 仍需点"保存"。
