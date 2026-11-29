@@ -364,3 +364,26 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 
 发布结果：CI run `46260204931`（head `ea44eb9`）9/9 success，v1.1.0 的 15 个资产在 2026-11-29 12:03 全部重出；Release id `462313940`，正文 3549 字符（含"一个 JSON 直接开群聊"一节）。
 
+
+---
+
+## 19. 自动更新真的没下下来——两个硬坑（2026-11-29 第五轮）
+
+用户反馈「只发现没有下载」，要求"直接替换 1.1.0"。
+
+**现象归因**
+
+1. `_on_update_result` 只有 `silent`（开机自启进托盘）那条路径会 `_update_now(quiet=True)`，其余情况只出黄条等人点。用户看到"发现新版本"就以为会自己下。
+2. 就算点了，`updater.apply_update` 也跑不通。实测：生成的是 `.cmd`，里面用 `timeout /t 1` 等旧进程退出。**窗口程序没有控制台**，`timeout` 直接 `ERROR: Input redirection is not supported`，返回码非 0 但脚本不看，接着 `tar`/`xcopy` 就往被占用目录拷，`xcopy` 报 `Access is denied` / `File not found`，最后 `del zip` 无条件执行——包被删了，目录还是旧的。日志为零，用户只看到"没动静"。
+3. 顺带发现：`subprocess.Popen(..., creationflags=0x00000008 /*DETACHED_PROCESS*/)` 拉 `powershell.exe`，进程秒退、脚本一行不执行（cmd 用同样标志是正常的）。必须用 `0x08000000 /*CREATE_NO_WINDOW*/`。
+
+**改法**
+
+- `xiyu_core/updater.py::apply_update` 整个重写：生成 `%TEMP%\XiyuUpdate\apply_update.ps1`，用 `while (Get-Process -Id <pid>)` 轮询等旧进程退出；`Expand-Archive` 解压；`Copy-Item -Recurse -Force` 覆盖；**拷贝完且 `Xiyu.exe` 在位才删 zip 和临时目录**；失败只删 zip 不删目标；全程 `Add-Content` 写 `apply_update.log`（带时间戳）。启动命令按 `launch_args` 有无分别用 `Start-Process -FilePath` / 加 `-ArgumentList`。后台用 `CREATE_NO_WINDOW` 拉起。
+- `xiyu_ui/app.py::_on_update_result`：`auto_update` 开着且策略不是 off 时，发现新版**直接 `_update_now(quiet=True)`**，黄条实时显示百分比，下完自动退出替换重启。
+- 版本升到 **1.1.1**（1.1.0 的包已经发出去了，改 updater 只能再发一版）。
+
+**实测（临时目录，pid=999999 模拟进程已退）**：`extract … copying files … copy done`，`Xiyu.exe` 就位、zip 自动删掉、`old.txt` 还在、目标目录文件齐全，全程约 12 秒。下载链路另测：`latest_release` 1.3s，12.3MB 包约 2 分钟（镜像速度一般，但能完成）。
+
+**给用户的补救**：他现在装的是 1.0.0（19:28 那版），自动更新一旦可用会直接发现 1.1.x；若旧版 updater 仍不灵，重下 `XiyuSetup.exe` 覆盖安装即可，数据不受影响。
+

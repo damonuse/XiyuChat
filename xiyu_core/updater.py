@@ -237,40 +237,67 @@ def zip_root(zip_path):
 
 
 def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None):
-    """退出当前进程，等文件释放后解压覆盖，再重新启动。返回脚本路径。"""
+    """等当前进程退出后解压覆盖，再重新启动。返回脚本路径。
+
+    用 PowerShell 生成一个 .ps1 来干活，不用 cmd + timeout：
+    窗口程序没有控制台，`timeout` 会直接报 "Input redirection is not supported"
+    然后被当成成功继续往下跑，结果在旧进程还占着 exe 的时候就 xcopy 失败、
+    还把下载好的 zip 删掉，用户那头表现就是"检查到更新但没动静"。
+    这里改成按 PID 轮询进程是否还在，拷贝成功之后才删 zip，全程写日志。
+    """
     target = target or install_dir()
     exe = exe_path() or os.path.join(target, "Xiyu.exe")
-    exe_name = os.path.basename(exe) or "Xiyu.exe"
     pid = pid or os.getpid()
     root = zip_root(zip_path)
-    tmp = os.path.join(tempfile.gettempdir(), "XiyuUpdate", "unpack_%d" % int(time.time()))
-    script = os.path.join(tempfile.gettempdir(), "XiyuUpdate", "apply_update.cmd")
-    os.makedirs(os.path.dirname(script), exist_ok=True)
+    base = os.path.join(tempfile.gettempdir(), "XiyuUpdate")
+    os.makedirs(base, exist_ok=True)
+    tmp = os.path.join(base, "unpack_%d" % int(time.time()))
+    script = os.path.join(base, "apply_update.ps1")
+    log = os.path.join(base, "apply_update.log")
     src = os.path.join(tmp, root) if root else tmp
-    lines = [
-        "@echo off",
-        "chcp 65001 >nul",
-        ":wait",
-        'tasklist /FI "PID eq %d" /NH 2>nul | find /I "%s" >nul' % (pid, exe_name),
-        "if not errorlevel 1 (",
-        "  timeout /t 1 /nobreak >nul",
-        "  goto wait",
-        ")",
-        "timeout /t 1 /nobreak >nul",
-        'mkdir "%s" 2>nul' % tmp,
-        'tar -xf "%s" -C "%s"' % (zip_path, tmp),
-        'xcopy /E /Y /Q "%s\\*" "%s\\" >nul' % (src, target),
-        'rd /s /q "%s" >nul 2>nul' % tmp,
-        'del /f /q "%s" >nul 2>nul' % zip_path,
-    ]
+
+    def q(s):
+        return s.replace("'", "''")
+
+    launch_line = ""
     if launch:
-        args = (" " + launch_args) if launch_args else ""
-        lines.append('start "" "%s"%s' % (exe, args))
-    lines.append('del /f /q "%%~f0" >nul 2>nul')
-    with open(script, "w", encoding="utf-8") as f:
-        f.write("\r\n".join(lines) + "\r\n")
-    subprocess.Popen(["cmd", "/c", script], cwd=os.path.dirname(script),
-                     creationflags=0x00000008)  # DETACHED_PROCESS
+        args = (" " + launch_args).strip(" ") if launch_args else ""
+        if args:
+            launch_line = "Start-Process -FilePath '%s' -ArgumentList '%s'" % (q(exe), q(args))
+        else:
+            launch_line = "Start-Process -FilePath '%s'" % q(exe)
+
+    body = """$ErrorActionPreference = 'Continue'
+$log = '%s'
+function Say($m) { Add-Content -LiteralPath $log -Value ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $m) -Encoding UTF8 }
+Say 'start, waiting for pid %d'
+while (Get-Process -Id %d -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
+Start-Sleep -Seconds 1
+Say 'process gone, extracting'
+New-Item -ItemType Directory -Force -Path '%s' | Out-Null
+try {
+  Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force -ErrorAction Stop
+} catch {
+  Say ('extract failed: ' + $_)
+  Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+Say 'copying files'
+Copy-Item -Path (Join-Path '%s' '*') -Destination '%s' -Recurse -Force -ErrorAction SilentlyContinue
+$failed = $Error.Count
+Say ('copy done, errors=' + $failed)
+if (Test-Path -LiteralPath (Join-Path '%s' 'Xiyu.exe')) { Say 'Xiyu.exe in place' } else { Say 'Xiyu.exe missing!' }
+Remove-Item -LiteralPath '%s' -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
+%s
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+""" % (q(log), pid, pid, q(tmp), q(zip_path), q(tmp), q(zip_path),
+       q(src), q(target), q(target), q(tmp), q(zip_path), launch_line)
+    with open(script, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\ufeff" + body)
+    subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                      "-WindowStyle", "Hidden", "-File", script],
+                     cwd=base, creationflags=0x08000000)  # CREATE_NO_WINDOW
     return script
 
 

@@ -997,6 +997,9 @@ class App:
             self.upd_bar.pack(fill="x")
         if silent:
             self._update_now(quiet=True)
+        elif self.cfg.get("auto_update", True) and self.cfg.get("update_policy", "all") != "off":
+            # 发现了就直接在后台下，不用等人去点提示条
+            self._update_now(quiet=True)
         elif not manual and self.tray:
             self.tray.notify("戏语有新版本", "%s 可以更新了，点主界面上的提示条。" % info["version"])
 
