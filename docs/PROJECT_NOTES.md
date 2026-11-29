@@ -415,3 +415,30 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 
 版本升到 1.1.3。
 
+
+## 21. 1.1.4：WinError 32 的真凶是"单个 dll 被占用"
+
+现场：1.1.3（ffd215c）的"等所有实例 + 4 次批量重试 + exe 大小校验"在真机上依然 `COPY FAILED`，日志里每轮只有一条错：
+
+```
+[07:20:50] copy attempt 2 had 1 error(s), first: 对路径"D:\...\_internal\api-ms-win-core-file-l1-2-0.dll"的访问被拒绝。
+```
+
+排查记录：
+
+- 当时 `Get-Process Xiyu` 为 0，不是 Xiyu 自己占着；`Get-Process | Where Modules.FileName -like '*XiyuChat*'` 也查不到任何进程映射了安装目录里的文件。
+- 该 dll 属性只有 Archive，`icacls` 正常（Authenticated Users 有 M），但 `[IO.File]::Open(...,'Open','ReadWrite','None')` 报"being used by another process"，说明确实有别人持有句柄——大概率是 Defender 实时防护在扫描。
+- 而 `Rename-Item` 是可以成功的。所以解法不是"等"，而是"挪开再写"。
+
+改动（`xiyu_core/updater.py` 的 ps1 模板）：
+
+- 批量 `Copy-Item -Recurse` 换成 `Get-ChildItem -Recurse -File` 逐个覆盖；单个文件失败就把旧的改名成 `<name>.old_<HHmmss>` 再写；成功之后清掉这些 `.old_*`。
+- 判定成立的条件仍是"源/目标 `Xiyu.exe` 字节数一致且本轮无 error"，最多 3 轮。
+- 新增防死循环：`apply_update` 发起前由 `_apply_downloaded` 调 `updater.note_apply(paths.VERSION)` 写 `%TEMP%\XiyuUpdate\last_apply.txt`（`版本|时间戳`）；启动时 `pending_apply_retry(paths.VERSION)` 若发现"同一个版本号 + 30 分钟内"，认为上次没换成，本次不自动更新，只在黄条提示"上次自动更新没换成，点这里重试一次"。换成功后版本号变了，标记自然失效并被删除。
+
+实测（2026-11-30 07:2x，用 1.1.3 的包手工按同样逻辑覆盖）：
+
+- 装到 `D:\Users\ASUS\AppData\Local\Programs\XiyuChat`，`errors=0`，`Xiyu.exe` 2242526 → 2243792，LastWriteTime 到 11-29 23:13:32，新进程 11732 正常起来，黄条消失。
+- 结论：先前的失败只卡在那一个被占用的 dll；改名回退能彻底绕开它。
+
+1.1.4 同时改了所有版本号位置（workflow VERSION、paths、installer、ios project.yml 两处、android versionName/versionCode 114、README 下载表、说明稿）。

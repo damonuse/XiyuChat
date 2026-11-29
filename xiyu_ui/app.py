@@ -965,6 +965,13 @@ class App:
             return
         if self.cfg.get("update_policy", "all") == "off":
             return
+        if updater.pending_apply_retry(paths.VERSION):
+            self.upd_label.configure(text="上次自动更新没换成，点这里重试一次")
+            try:
+                self.upd_bar.pack(fill="x", after=self.banner)
+            except Exception:
+                self.upd_bar.pack(fill="x")
+            return
         silent = START_HIDDEN and bool(self.cfg.get("silent_update", True))
         self._check_update_async(silent=silent, manual=False)
 
@@ -1051,6 +1058,7 @@ class App:
     def _apply_downloaded(self, path):
         self.upd_label.configure(text="下载完成，正在重启安装…")
         hidden = START_HIDDEN and bool(self.cfg.get("silent_update", True))
+        updater.note_apply(paths.VERSION)
         try:
             updater.apply_update(path, target=updater.install_dir(),
                                  launch_args=("--tray" if hidden else ""))

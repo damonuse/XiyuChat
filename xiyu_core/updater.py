@@ -238,6 +238,47 @@ def writable(path):
         return False
 
 
+APPLY_MARK = os.path.join(tempfile.gettempdir(), "XiyuUpdate", "last_apply.txt")
+
+
+def note_apply(version):
+    """替换脚本已经拉起来了，记一笔；换成功了版本号会变，下次启动就对不上了。"""
+    try:
+        os.makedirs(os.path.dirname(APPLY_MARK), exist_ok=True)
+        with open(APPLY_MARK, "w", encoding="utf-8") as f:
+            f.write("%s|%d" % (version, int(time.time())))
+    except Exception:
+        pass
+
+
+def clear_apply_mark():
+    try:
+        os.remove(APPLY_MARK)
+    except Exception:
+        pass
+
+
+def pending_apply_retry(current_version, within=1800):
+    """上次拉起了替换、但半小时内还是同一个版本号 → 那次没换成功。
+
+    这时候别一启动又自动更新，否则旧实例每次开机失败一次，日志里能看到
+    一轮接一轮的 apply，永远修不好。
+    """
+    try:
+        with open(APPLY_MARK, encoding="utf-8") as f:
+            ver, ts = f.read().strip().split("|")
+        ts = int(ts)
+    except Exception:
+        return False
+    if ver != str(current_version):
+        clear_apply_mark()
+        return False
+    if time.time() - ts > within:
+        clear_apply_mark()
+        return False
+    return True
+
+
 def zip_root(zip_path):
     """看压缩包里是不是套了一层目录。"""
     try:
@@ -314,25 +355,46 @@ try {
   exit 1
 }
 Say 'copying files'
-$src = Join-Path '%s' '*'
-$dst = '%s'
+$srcRoot = '%s'
+$dstRoot = '%s'
 $ok = $false
-for ($i = 1; $i -le 4; $i++) {
-  $Error.Clear()
-  try {
-    Copy-Item -Path $src -Destination $dst -Recurse -Force -ErrorAction Stop
-    if ($Error.Count -eq 0) { $ok = $true }
-  } catch { }
-  if ($Error.Count -gt 0) { Say ('copy attempt ' + $i + ' had ' + $Error.Count + ' error(s), first: ' + $Error[0]) }
-  $newExe = Join-Path $dst 'Xiyu.exe'
+# 逐个文件覆盖：批量 Copy-Item 碰到一个被占用的文件就整体失败，
+# 而被占住的往往只是杀软正在扫的一个 dll，其余文件其实是换得动的。
+# 单个文件写不进去就把旧的改名挪到一边再写，别为了它把整次更新判死。
+for ($i = 1; $i -le 3; $i++) {
+  $errs = 0
+  $fixed = 0
+  $files = @(Get-ChildItem -LiteralPath $srcRoot -Recurse -File -ErrorAction SilentlyContinue)
+  foreach ($f in $files) {
+    $rel = $f.FullName.Substring($srcRoot.Length).TrimStart('\')
+    $t = Join-Path $dstRoot $rel
+    $dir = Split-Path -Parent $t
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    try {
+      Copy-Item -LiteralPath $f.FullName -Destination $t -Force -ErrorAction Stop
+    } catch {
+      try {
+        $leaf = Split-Path -Leaf $t
+        Rename-Item -LiteralPath $t -NewName ($leaf + '.old_' + (Get-Date -Format 'HHmmss')) -ErrorAction Stop
+        Copy-Item -LiteralPath $f.FullName -Destination $t -Force -ErrorAction Stop
+        $fixed++
+      } catch {
+        $errs++
+        if ($errs -le 3) { Say ('copy error: ' + $rel) }
+      }
+    }
+  }
+  Say ('attempt ' + $i + ': files=' + $files.Count + ' errors=' + $errs + ' renamed=' + $fixed)
+  $newExe = Join-Path $dstRoot 'Xiyu.exe'
   if (-not (Get-Item -LiteralPath $newExe -ErrorAction SilentlyContinue)) { Say 'Xiyu.exe missing after copy'; Start-Sleep -Seconds 2; continue }
-  $srcLen = (Get-Item -LiteralPath (Join-Path '%s' 'Xiyu.exe')).Length
+  $srcLen = (Get-Item -LiteralPath (Join-Path $srcRoot 'Xiyu.exe')).Length
   $dstLen = (Get-Item -LiteralPath $newExe).Length
   Say ('attempt ' + $i + ': src exe ' + $srcLen + ' / dst exe ' + $dstLen)
-  if ($srcLen -eq $dstLen) { $ok = $true; break }
+  if ($srcLen -eq $dstLen -and $errs -eq 0) { $ok = $true; break }
   Start-Sleep -Seconds 2
 }
 if ($ok) { Say 'copy verified' } else { Say 'COPY FAILED, keeping zip for next try' }
+if ($ok) { Get-ChildItem -LiteralPath $dstRoot -Recurse -Filter '*.old_*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
 if ($ok) {
   Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
   Say 'zip removed'
@@ -343,7 +405,7 @@ Remove-Item -LiteralPath '%s' -Recurse -Force -ErrorAction SilentlyContinue
 %s
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 """ % (q(log), pid, pid, pid, q(tmp), q(zip_path), q(tmp), q(zip_path),
-       q(src), q(target), q(src), q(zip_path), q(tmp), launch_line)
+       q(src), q(target), q(zip_path), q(tmp), launch_line)
     with open(script, "w", encoding="utf-8", newline="\n") as f:
         f.write("\ufeff" + body)
     subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
