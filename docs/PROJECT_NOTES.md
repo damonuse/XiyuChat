@@ -1,0 +1,244 @@
+# 戏语 Xiyu · 工程笔记
+
+> 这份文档给"接手的人"看：项目怎么长的、东西放在哪、改完怎么发出去、坑在哪。
+> 最后更新：2026-11-29
+
+---
+
+## 1. 这是个什么项目
+
+戏语（Xiyu）是个本地跑的 AI 角色扮演聊天工具，同一套功能做了三端：
+
+| 端 | 技术栈 | 源码位置 |
+| --- | --- | --- |
+| Windows / Linux / macOS | Python 3.9 + Tkinter | `main.py`、`xiyu_core/`、`xiyu_ui/` |
+| Android | Java 原生（单个 Activity） | `android/app/src/main/java/com/xiyu/chat/MainActivity.java` |
+| iOS | SwiftUI | `ios/Sources/ChatView.swift`、`ios/Sources/XiyuApp.swift` |
+
+统一版本号 **1.0.0**，仓库 <https://github.com/damonuse/XiyuChat>（public，MIT）。
+
+三端共用的核心概念：
+
+- **角色（Actor）**：`name` 名字、`greeting` 开场白、`persona` 人设、`world` 个人世界背景。
+- **会话（Session）**：`type` 是 `single` 单聊 / `group` 群聊，`members` 是角色 id 列表，`messages` 是消息流，`world` 只有群聊用——见第 4 节。
+- **消息（Message）**：`role` 是 `user` / `character`，`speaker` 说话人名字，`content` 正文。
+
+---
+
+## 2. 目录速查
+
+```
+D:\XiyuChat\
+├─ main.py                     入口，桌面端
+├─ xiyu_core\
+│   ├─ engine.py               提示词拼装 + 请求大模型（build_system / build_messages）
+│   ├─ paths.py                数据目录解析（可配置、可迁移）
+│   └─ storage.py              角色/会话读写
+├─ xiyu_ui\
+│   ├─ app.py                  主窗口、会话列表、聊天区
+│   ├─ dialogs.py              角色编辑、新建群聊、导入 JSON
+│   └─ terms.py                用户协议（按版本弹一次）
+├─ android\                    Gradle 工程，单 Activity
+├─ ios\                        XcodeGen 工程（project.yml）
+├─ installer\                  安装向导
+├─ .github\workflows\build.yml 三端构建 + 自动发 Release
+├─ release\RELEASE_NOTES.md    Release 正文草稿（注意：这个文件不在仓库里）
+└─ docs\PROJECT_NOTES.md       本文件
+```
+
+---
+
+## 3. 群聊的设定规则（重要）
+
+群聊的提示词是**分层的**：
+
+1. 全局规则（用户在设置里填的 `global_prompt`）
+2. **世界背景** —— 群聊只认 `Session.world` 这一份；角色自己的 `world` 在群聊里**不生效**
+3. 你的身份 —— 当前角色的 `name` + `persona`
+4. 同场角色 —— 其他成员的名字和一句话人设
+5. 输出格式规范（台词正文，动作神态用全角括号）
+
+冲突时**以世界背景为准**，这一句会明确写进 system prompt，避免各角色各说各的世界导致跑题。
+
+单聊不受影响，仍旧用角色自己的 `world`，为空才退回全局世界。
+
+代码位置：
+- 桌面端 `xiyu_core/engine.py` → `build_system(character, config, others, is_group, memory_text, scene)`
+- Android `MainActivity.java` → `buildSystem(JSONObject c)` 的群聊分支
+- iOS `ChatView.swift` → `Store.buildSystem(_:session:)`
+
+---
+
+## 4. 数据存在哪
+
+### 桌面端
+数据目录可配置（`xiyu_core/paths.py`），默认在用户数据目录下。结构大致：`characters.json`、`sessions.json`、`memory/<会话>.md`、`terms.json`。
+
+### Android
+`SharedPreferences` 存 `characters` / `sessions` 两个 JSON 字符串，键名与桌面端一致。
+
+### iOS（2026-11-29 改过，重点看）
+原来的实现是把整份 JSON 塞进 `UserDefaults`。群聊里每条消息都要全量序列化一次，聊久了整份 JSON 能到几 MB，`UserDefaults` 写这么大的字符串会失败或被系统丢掉，表现出来就是"群聊聊了一会儿，重启后记录回退了"。现在的做法：
+
+- 数据写到沙盒文件：`Application Support/Xiyu/actors.json`、`Application Support/Xiyu/sessions.json`
+- 写入用 `Data.write(to:options:.atomic)`，原子替换
+- `didSet` 里不再直接写盘，而是 `scheduleSave()` 合并成 0.5 秒一次的延迟写
+- `Store.saveNow()` 在进入后台时由 `scenePhase` 兜底调用一次
+- 启动顺序：先读文件 → 读不到再读旧的 `UserDefaults`（老数据自动迁移）→ 文件写失败才退回 `UserDefaults`
+
+另外两个老问题的修法：
+
+- **默认角色删了又复活**：`Store.init` 里 seeding 前检查 `UserDefaults` 的 `seeded` 标记，种完立刻写 `seeded`。
+- **会话还在但角色没了**：`repairOrphans()` 按会话消息里出现过的 `speaker` 名字，把缺失的 Actor 按原 id 补回来。
+- **容错解码**：`decodeList` 整份解不出就逐条用 `JSONSerialization` 救；`Actor` / `Message` / `Session` 都写了自定义 `init(from:)`，缺字段用默认值。
+
+---
+
+## 5. 导入 JSON
+
+三端都支持**粘贴**和**选文件**两种方式：
+
+- 角色批量：`{"characters": [...]}`、`{"roles": [...]}`，或者直接一个数组
+- 群聊：`{"world": "…", "characters": [...]}` —— 一次把世界和成员都建好
+- 字段可以写英文（name / greeting / persona / world），也可以写中文（名字 / 开场白 / 人设 / 设定 / 世界 / 背景）
+- 外面套 ```` ```json ```` 代码块也能认
+
+入口：
+- 桌面端：`＋ 创建角色` → 粘贴 JSON / 从文件导入；群聊窗口里是"粘贴 JSON 加成员" / "从文件加成员"
+- Android：角色管理 → 导入 JSON；新建群聊时有"导入 JSON（角色 + 世界背景）"
+- iOS：角色页右上"导入 JSON"；新建群聊时有同名的按钮
+
+---
+
+## 6. 打包与发布
+
+构建在 GitHub Actions 上跑，`.github/workflows/build.yml` 一次出全部产物：
+
+- Windows：`windows-x64` / `x86` / `arm64` 绿色包 + `XiyuSetup.exe` / `XiyuSetup-x86.exe`
+- Linux：`linux-x64` / `linux-arm64` tar.gz
+- macOS：`macos-arm64` / `macos-x64` dmg
+- Android：`arm64-v8a` / `armeabi-v7a` / `x86` / `x86_64` / `universal` 五个 apk
+- iOS：未签名 `ipa`（没有 .p12 和描述文件，签不了）
+
+本机打 Windows 包用的 Python：
+
+- x64：`D:\Program Files (x86)\Microsoft Visual Studio\Shared\Python39_64\python.exe`（3.9.13，用前先 `Remove-Item Env:PYTHONNOUSERSITE`）
+- x86：`C:\Users\ASUS\Doubao\py39x86\python.exe`
+
+---
+
+## 7. 代码怎么提交
+
+**关键事实：这台机器上的 git 没有写权限凭据。** `git ls-remote`（读）能成功，`git push` 会弹"could not read Username"，因为 `credential.helper=manager` 里没有可用 token。所以：
+
+- 本地可以用 `git fetch` / `git diff origin/main` 来比对、检查
+- 提交走网页：`C:\Users\ASUS\Doubao\gh\push.ps1 -rel <仓库路径> -local <本地绝对路径> -msg <提交信息>`
+  - 内部流程：打开 `/edit/main/<path>` → 等一下 → 点编辑器 → 全选粘贴 → 找 `Commit changes...` 按钮
+  - 失败会输出 `commit button not found`，基本是 Chrome 打不开 GitHub
+- 新建文件：`autogh.ps1 nav ".../new/main/<目录>/"` → 点文件名框 → 粘贴文件名 → 点内容框 → 粘贴 → `autogh.ps1 commit "信息"`
+
+**如果哪天拿到 PAT**：`git remote set-url origin https://<user>:<token>@github.com/damonuse/XiyuChat.git` 之后就能直接 `git push`，会省掉一大半时间。
+
+其他脚本：`C:\Users\ASUS\Doubao\gh\autogh.ps1`，命令有 `shot / focus / nav / clickat / paste / pasteval / pasteonly / commit / invoke / find / buttons`。屏幕物理分辨率 2560×1440，`shot` 出的是 1280×720，**物理坐标 = 截图坐标 × 2**。
+
+---
+
+## 8. Release 正文怎么改
+
+`release/RELEASE_NOTES.md` 只是本地草稿，**仓库里没有这个文件**（直接提交会 404）。线上正文只能走网页：
+
+1. 打开 `https://github.com/damonuse/XiyuChat/releases/edit/v1.0.0`
+2. 点 description 区域（位置每次不一样，先截图定位）
+3. `Ctrl+A` 全选 → 粘贴新正文
+4. UIA invoke 名字为 `Update release` 的按钮
+
+正文口径：当全新发布写，不提旧版本号、不提"过渡期""以前的 1.2/1.3"这类今昔对比；不要出现"自动上传到 Release"这种机器腔，用正常人写说明的口气。
+
+---
+
+## 9. 网络 / 代理
+
+这台机器访问 GitHub 很不稳定，实际观察到的情况：
+
+- 系统代理由 Clash Party 提供，监听 `127.0.0.1:7890`
+- **系统代理关掉（`ProxyEnable=0`）时，直连 `github.com` 有时能通、有时 connection reset**；`api.github.com` 反而更稳
+- 代理开着但节点失效时，表现是全部超时（`ERR_CONNECTION_CLOSED` / TLS 握手失败）
+
+机场：一元机场。订阅地址会变，变了就得重新导入：
+
+1. 浏览器打开 `https://113.29.230.78:54888/#/dashboard`（**必须 https**，http 会被顶回 400）
+2. 登录邮箱 `15221630397@163.com`
+3. 引导页往下翻 → 捷径 → **一键订阅** → 弹出菜单第一项"复制订阅地址"
+4. Clash Party（`D:\Program Files\Clash Party\Clash Party.exe`）→ 左侧当前配置那一行进入"订阅管理"
+5. 先删掉旧的同名"一元机场"（卡片右上角 ⋮ → 删除 → 确认），再在顶部输入框粘贴新地址 → 点"导入" → 弹窗里导入方式选**直连下载** → 确定
+6. 导入成功后在左侧"系统代理"打开开关，代理组里选节点（一般用美国电信）
+7. **虚拟网卡（TUN）不要开**，会导致失联
+
+2026-11-29 拿到的那条订阅地址（会过期）：
+
+```
+https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3f3542fb1b4a4f774b45f091554f3ea7
+```
+
+> 注意：`subscription.5188444.xyz` 这个域直连不通，但前面那层 `47.243.206.225/proxy` 中转可以直连拉到 200。Clash Party 里"直连下载"有时会报 `Client network socket disconnected before secure TLS connection was established`，换个时间重试或者先把系统代理打开再导入。
+
+---
+
+## 10. 已知坑 / 别踩
+
+1. **别用 `curl -o $null`**，PowerShell 里 `$null` 会展开成空串，等于没重定向，整个页面会打到终端里。用 `NUL`。
+2. **PowerShell here-string 里传 JSON 给 `python -c` 会丢内容**，改成先 `Write` 一个临时 .py 再执行。
+3. 网页 `new/main/<末段不带斜杠>` 会建出嵌套目录，必须 `/new/main/<目录>/` + 文件名单独框。
+4. Release 删除确认框鼠标点击不生效，得 `SendKeys "{TAB}"` + `{ENTER}`。
+5. `Tag menu` 不支持 UIA InvokePattern，必须物理点。
+6. `raw.githubusercontent.com` / `objects.githubusercontent.com` 下载经常超时（curl 28/56）。
+7. 屏幕上经常有个白色窗口显示"无法安全地连接到此页面"——那是 **IDM 试用到期提醒**，不是浏览器报错，别去改浏览器设置。
+8. 不要在没确认的情况下关 Chrome 的实验性开关（QUIC 那次改了等于没改，还惹人烦）。
+9. iOS 真机验证时**用覆盖安装，别卸载重装**，否则沙盒数据会一起被清掉——看起来就像"数据又丢了"。
+
+---
+
+## 11. 三端协议弹窗
+
+用户协议只在首次启动、或者协议版本号变化时弹一次。三端各自存版本号：
+
+- 桌面端 `xiyu_ui/terms.py`：`TERMS_VERSION` + `paths.ROOT_DIR/terms.json`
+- Android `MainActivity.java`：`TERMS_VERSION` 常量
+- iOS `ChatView.swift`：`termsVersion = "1"` + `@AppStorage("terms_version")`
+
+改协议内容时把版本号一起改掉，否则老用户看不到新条款。
+
+---
+
+## 12. 账号 / 证书
+
+- GitHub：`damonuse`
+- 一元机场：`15221630397@163.com`
+- iOS 签名（只有截图，没有 .p12 和 .mobileprovision）：
+  - Apple Distribution: Lisa Lint
+  - TeamIdentifier `CXJMT25X8N`
+  - 描述文件 UUID `B8666918-BA5B-4B99-A5C3-E3B38A7C9438`
+  - 设备 UDID `00008132-001131EC1A45001C79`
+  - 到期 2027-10-29
+  - 没有这两个文件就只能继续出未签名 ipa
+
+---
+
+## 13. 本轮改动记录（2026-11-29）
+
+一次提交包含：
+
+1. **群聊共用一个世界**（三端）：群聊 prompt 只吃 `session.world`，角色个人 world 不参与，冲突以世界为准；新建群聊可以填，也可以从 JSON 导入。
+2. **三端群聊 JSON 导入**：桌面端群聊窗口、Android 新建群聊、iOS 新建群聊都加了"粘贴 + 选文件"。
+3. **iOS 数据落盘改造**：`UserDefaults` → 沙盒文件 + 原子写 + 延迟合并 + 后台兜底，修"聊一会儿记录回退"。
+4. README 补了群聊世界、群聊 JSON 示例、三端导入入口。
+
+提交信息：`群聊共用一个世界，三端支持导入群聊 JSON；iOS 数据改为沙盒文件存储，修掉聊天记录回退`
+
+---
+
+## 14. 还没做的
+
+- 群聊已有会话的 `world` 为空时，没有"编辑世界背景"入口（目前只有新建时能填/导入）
+- iOS 依旧只能出未签名 ipa（缺 .p12 + .mobileprovision）
+- Android / iOS 的改动只做了本地结构检查，没跑过 CI 编译
