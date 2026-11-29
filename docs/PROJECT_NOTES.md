@@ -359,3 +359,8 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 
 注意：旧的 `v1.0.0` Release 保留，作为历史版本；`latest_release()` 取 `/releases/latest`，会自动指向 v1.1.0。以后每次发版都要递增，否则自动更新不触发——这是硬性规矩。
 
+
+补充（同一轮）：`CharacterDialog._accept_bulk` 只置 `bulk` / `group_world`，**不自己 destroy**；由调用方先 `win.destroy()` 再 `self.destroy()`，否则父窗先没了、再 destroy 子窗会抛 TclError。离线用 withdrawn 的 Tk root 跑过：双角色 JSON → `bulk=2`、`group_world` 正确；单角色 JSON → 返回 False 走原表单路径。
+
+发布结果：CI run `46260204931`（head `ea44eb9`）9/9 success，v1.1.0 的 15 个资产在 2026-11-29 12:03 全部重出；Release id `462313940`，正文 3549 字符（含"一个 JSON 直接开群聊"一节）。
+
