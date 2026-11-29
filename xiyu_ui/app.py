@@ -997,7 +997,8 @@ class App:
             self.upd_bar.pack(fill="x")
         if silent:
             self._update_now(quiet=True)
-        elif self.cfg.get("auto_update", True) and self.cfg.get("update_policy", "all") != "off":
+        elif sys.platform == "win32" and self.cfg.get("auto_update", True) \
+                and self.cfg.get("update_policy", "all") != "off":
             # 发现了就直接在后台下，不用等人去点提示条
             self._update_now(quiet=True)
         elif not manual and self.tray:
@@ -1005,6 +1006,12 @@ class App:
 
     def _update_now(self, quiet=False):
         if not self.update_info or self._updating:
+            return
+        if sys.platform != "win32":
+            # 自动替换只在 Windows 做了（PowerShell + 注册表）；别的系统直接去发布页下对应包
+            self.upd_label.configure(
+                text="发现新版本 %s，点这里打开发布页下载对应平台的包" % self.update_info["version"])
+            updater.open_release_page()
             return
         asset = updater.pick_asset(self.update_info, "update")
         if not asset:

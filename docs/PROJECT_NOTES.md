@@ -387,3 +387,6 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 
 **给用户的补救**：他现在装的是 1.0.0（19:28 那版），自动更新一旦可用会直接发现 1.1.x；若旧版 updater 仍不灵，重下 `XiyuSetup.exe` 覆盖安装即可，数据不受影响。
 
+
+补充（1.1.2）：自动下载那条分支加了 `sys.platform == "win32"` 判断，`_update_now` 在非 Windows 上也直接 `open_release_page()`，避免 Linux / macOS 用户被自动拉去下 Windows 的 12MB zip 再失败。1.1.2 只为修这一条，桌面端其余行为不变。
+
