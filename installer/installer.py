@@ -15,7 +15,7 @@ except Exception:                                    # 非 Windows 平台
     winreg = None
 
 APP_NAMES = {"zh": "戏语", "en": "XiyuChat"}
-VERSION = "1.1.4"
+VERSION = "1.1.5"
 DESKTOP_NAME = "戏语"
 MENU_NAME = "戏语"
 EXE_NAME = "Xiyu.exe"

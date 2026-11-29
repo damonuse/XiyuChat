@@ -354,47 +354,60 @@ try {
   Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
   exit 1
 }
-Say 'copying files'
-$srcRoot = '%s'
+Say 'staging'
 $dstRoot = '%s'
+$srcRoot = '%s'
+$parent = Split-Path -Parent $dstRoot
+$leaf = Split-Path -Leaf $dstRoot
+$stage = Join-Path $parent ('.' + $leaf + '.new')
+$bakBase = Join-Path $parent ('.' + $leaf + '.old_')
 $ok = $false
-# 逐个文件覆盖：批量 Copy-Item 碰到一个被占用的文件就整体失败，
-# 而被占住的往往只是杀软正在扫的一个 dll，其余文件其实是换得动的。
-# 单个文件写不进去就把旧的改名挪到一边再写，别为了它把整次更新判死。
+# 不做原地覆盖。原地覆盖一定会撞上"文件被占用"：杀软在扫、资源管理器缩略图、
+# 甚至上一个实例刚被杀掉还没完全松开句柄。改成在旁边铺一份新的，再把整个目录改名对调：
+# 两个 rename 都是目录级操作，不碰单个文件，快且几乎不会失败。
 for ($i = 1; $i -le 3; $i++) {
-  $errs = 0
-  $fixed = 0
-  $files = @(Get-ChildItem -LiteralPath $srcRoot -Recurse -File -ErrorAction SilentlyContinue)
-  foreach ($f in $files) {
-    $rel = $f.FullName.Substring($srcRoot.Length).TrimStart('\')
-    $t = Join-Path $dstRoot $rel
-    $dir = Split-Path -Parent $t
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-    try {
-      Copy-Item -LiteralPath $f.FullName -Destination $t -Force -ErrorAction Stop
-    } catch {
-      try {
-        $leaf = Split-Path -Leaf $t
-        Rename-Item -LiteralPath $t -NewName ($leaf + '.old_' + (Get-Date -Format 'HHmmss')) -ErrorAction Stop
-        Copy-Item -LiteralPath $f.FullName -Destination $t -Force -ErrorAction Stop
-        $fixed++
-      } catch {
-        $errs++
-        if ($errs -le 3) { Say ('copy error: ' + $rel) }
-      }
-    }
+  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+  try {
+    Copy-Item -LiteralPath $srcRoot -Destination $stage -Recurse -Force -ErrorAction Stop
+  } catch {
+    Say ('stage failed: ' + $_)
+    Start-Sleep -Seconds 2
+    continue
   }
-  Say ('attempt ' + $i + ': files=' + $files.Count + ' errors=' + $errs + ' renamed=' + $fixed)
+  Say ('attempt ' + $i + ': staged at ' + $stage)
+  $bak = $bakBase + (Get-Date -Format 'HHmmss')
+  $moved = $false
+  try {
+    [System.IO.Directory]::Move($dstRoot, $bak)
+    $moved = $true
+    [System.IO.Directory]::Move($stage, $dstRoot)
+  } catch {
+    Say ('swap failed: ' + $_)
+    if ($moved) {
+      try { [System.IO.Directory]::Move($dstRoot, $stage) } catch { }
+      try { [System.IO.Directory]::Move($bak, $dstRoot) } catch { }
+      Say 'rolled back to old directory'
+    }
+    Start-Sleep -Seconds 2
+    continue
+  }
   $newExe = Join-Path $dstRoot 'Xiyu.exe'
-  if (-not (Get-Item -LiteralPath $newExe -ErrorAction SilentlyContinue)) { Say 'Xiyu.exe missing after copy'; Start-Sleep -Seconds 2; continue }
   $srcLen = (Get-Item -LiteralPath (Join-Path $srcRoot 'Xiyu.exe')).Length
-  $dstLen = (Get-Item -LiteralPath $newExe).Length
+  $dstLen = (Get-Item -LiteralPath $newExe -ErrorAction SilentlyContinue).Length
   Say ('attempt ' + $i + ': src exe ' + $srcLen + ' / dst exe ' + $dstLen)
-  if ($srcLen -eq $dstLen -and $errs -eq 0) { $ok = $true; break }
+  if ($srcLen -eq $dstLen) {
+    $ok = $true
+    Say 'swap done'
+    Get-ChildItem -LiteralPath $parent -Directory -Filter ('.' + $leaf + '.old_*') -ErrorAction SilentlyContinue |
+      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    break
+  }
+  # 换上去的目录不对，换回来
+  try { [System.IO.Directory]::Move($dstRoot, $stage) } catch { }
+  try { [System.IO.Directory]::Move($bak, $dstRoot) } catch { }
   Start-Sleep -Seconds 2
 }
 if ($ok) { Say 'copy verified' } else { Say 'COPY FAILED, keeping zip for next try' }
-if ($ok) { Get-ChildItem -LiteralPath $dstRoot -Recurse -Filter '*.old_*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
 if ($ok) {
   Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
   Say 'zip removed'

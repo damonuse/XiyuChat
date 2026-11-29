@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  VERSION: "1.1.4"
+  VERSION: "1.1.5"
 
 jobs:
   # ---------------- Windows ----------------

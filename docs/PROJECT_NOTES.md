@@ -442,3 +442,30 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 - 结论：先前的失败只卡在那一个被占用的 dll；改名回退能彻底绕开它。
 
 1.1.4 同时改了所有版本号位置（workflow VERSION、paths、installer、ios project.yml 两处、android versionName/versionCode 114、README 下载表、说明稿）。
+
+## 22. 1.1.5：放弃原地覆盖，改成"铺一份新的 + 目录对调"
+
+1.1.4 的逐文件覆盖在真机上又栽了，而且栽得更难看：
+
+```
+[07:34:25] still alive after 20s, forcing stop
+[07:34:37] copying files
+[07:35:39] copy error: \_internal\api-ms-win-core-file-l1-2-0.dll
+```
+
+关键观察：旧的那份改名能成，但**新的写不回去**，路径上留下 0 字节。说明进程虽然被 Stop-Process 杀了，`_internal` 里几个 `api-ms-win-*` 存根的句柄还没松，文件名被占着。
+
+结论：只要还在"往旧目录里写"，就一定会和残留句柄、杀软扫描打架；这不是靠重试次数能解决的。
+
+1.1.5 的流程（`updater.apply_update` 的 ps1 模板）：
+
+1. 等进程（自己 20 秒 → 所有 Xiyu 15 秒 → 强杀）；
+2. 解压到 `%TEMP%\XiyuUpdate\unpack_<ts>`；
+3. 在安装目录同级铺一份 `.<安装目录名>.new`（新目录，没有旧文件、没有句柄冲突）；
+4. 旧目录改名成 `.<安装目录名>.old_<HHmmss>`，新目录改名进原位（`[IO.Directory]::Move`，两次目录级操作）；
+5. 比对 `Xiyu.exe` 字节数，一致才算成功，顺手删掉 `.old_*`；不一致就把两边再换回去（回滚），安装包留着；
+6. 全程写 `apply_update.log`，失败保留 zip。
+
+副产品：更新速率从"逐文件 1~2 分钟"变成"整目录拷贝 + 两次改名"，实际一两秒。
+
+同时保留 1.1.4 加的冷却机制：`note_apply()` 写 `last_apply.txt`，同一版本号 + 30 分钟内不再自动重试，只在黄条提示手动重试。
