@@ -125,19 +125,24 @@ D:\XiyuChat\
 - x64：`D:\Program Files (x86)\Microsoft Visual Studio\Shared\Python39_64\python.exe`（3.9.13，用前先 `Remove-Item Env:PYTHONNOUSERSITE`）
 - x86：`C:\Users\ASUS\Doubao\py39x86\python.exe`
 
+**CI 什么时候跑**：`build.yml` 只在推 `v*` tag 或手动 dispatch 时触发，普通 push 到 main 不会编译。改完代码要重出安装包，就去 `https://github.com/damonuse/XiyuChat/actions/workflows/build.yml` 点右上 `Run workflow`（选 main）。跑完会覆盖现有 Release `v1.0.0` 的资产，Release id 和正文都不变。
+
 ---
 
 ## 7. 代码怎么提交
 
-**关键事实：这台机器上的 git 没有写权限凭据。** `git ls-remote`（读）能成功，`git push` 会弹"could not read Username"，因为 `credential.helper=manager` 里没有可用 token。所以：
+**现在走 SSH，可以直接 `git push`（2026-11-29 修好）。**
 
-- 本地可以用 `git fetch` / `git diff origin/main` 来比对、检查
-- 提交走网页：`C:\Users\ASUS\Doubao\gh\push.ps1 -rel <仓库路径> -local <本地绝对路径> -msg <提交信息>`
-  - 内部流程：打开 `/edit/main/<path>` → 等一下 → 点编辑器 → 全选粘贴 → 找 `Commit changes...` 按钮
-  - 失败会输出 `commit button not found`，基本是 Chrome 打不开 GitHub
-- 新建文件：`autogh.ps1 nav ".../new/main/<目录>/"` → 点文件名框 → 粘贴文件名 → 点内容框 → 粘贴 → `autogh.ps1 commit "信息"`
+- 本机密钥：`C:\Users\ASUS\.ssh\id_ed25519`，公钥已加到 GitHub 账号（Title `DESKTOP-WIN asus`）
+- 远端固定成：`git remote set-url origin ssh://git@github.com/damonuse/XiyuChat.git`
+  - **必须用 `ssh://` 这种写法**。`~/.gitconfig` 里有一条 `url.https://github.com/.insteadof=git@github.com:`，用 `git@github.com:owner/repo` 会被悄悄改回 https，然后报 TLS 断连
+  - `~/.gitconfig` 里还有 `core.sshcommand=ssh.exe ... -o IdentityFile=none`，会废掉密钥；本仓库已用 `git config core.sshCommand ssh` 覆盖
+- 推送：`cd D:\XiyuChat; git commit -m "..." ; git push`
+- 读操作照旧可用：`git ls-remote`、`git fetch`、`api.github.com`
 
-**如果哪天拿到 PAT**：`git remote set-url origin https://<user>:<token>@github.com/damonuse/XiyuChat.git` 之后就能直接 `git push`，会省掉一大半时间。
+**加 SSH key 的坑**：GitHub 加 key 要 sudo 模式，会要求邮件验证码（8 位，15 分钟）。点 "Verify via email" 会把上一封码作废，所以流程是：点 Verify via email → 立刻去 Gmail 取最新那封 → 回来填，别中途再点一次。
+
+**网页提交（已废弃）**：`C:\Users\ASUS\Doubao\gh\push.ps1` 那套在 `/edit/main/<path>` 里粘全文再点 Commit 的流程会报 `There was an error committing your changes: File could not be edited`，别再用。
 
 其他脚本：`C:\Users\ASUS\Doubao\gh\autogh.ps1`，命令有 `shot / focus / nav / clickat / paste / pasteval / pasteonly / commit / invoke / find / buttons`。屏幕物理分辨率 2560×1440，`shot` 出的是 1280×720，**物理坐标 = 截图坐标 × 2**。
 
