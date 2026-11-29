@@ -247,3 +247,59 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 - 群聊已有会话的 `world` 为空时，没有"编辑世界背景"入口（目前只有新建时能填/导入）
 - iOS 依旧只能出未签名 ipa（缺 .p12 + .mobileprovision）
 - Android / iOS 的改动只做了本地结构检查，没跑过 CI 编译
+
+---
+
+## 15. 桌面端：托盘 / 开机自启 / 自动更新 / 安装位置记忆（2026-11-29 第二轮）
+
+用户不需要 VPN，所以"检查更新"必须走国内能直连的 GitHub 加速镜像。
+
+### 新增文件
+
+- `xiyu_core/updater.py`（约 300 行，纯标准库）
+  - `MIRRORS = ["https://gh-proxy.com/", "https://ghfast.top/", "https://ghproxy.net/", "https://gh-proxy.net/", ""]`，`fetch_via_mirrors(path)` 依次试，空字符串表示直连兜底。
+  - `latest_release()` → `https://api.github.com/repos/damonuse/XiyuChat/releases/latest`，返回 version/tag/name/body/assets（实测 0.7 秒返回 1.0.0 + 15 个资产）。
+  - `parse_version` / `is_newer` / `is_major`；`should_update(info, current, policy)`，policy 取 `off | major | all`，`major` 档额外放行 body 里含 `[重要]` 或「严重」的发布。
+  - `pick_asset(info, kind)`：按 `platform.machine()` + `sys.maxsize` 判架构，绿色包取 `Xiyu-<ver>-windows-<abi>.zip`，安装包取名字含 setup 的 exe。
+  - `download(asset, progress)`：Content-Length 比对（<98% 判不完整换线路重试），写 `.part` 再 `os.replace`。
+  - `apply_update(zip_path, target, launch, pid, launch_args)`：生成 `%TEMP%\XiyuUpdate\apply_update.cmd`，
+    `tasklist /FI "PID eq <pid>" /NH | find /I "<exe名>"` 轮询等进程退出 → `tar -xf`（系统自带 bsdtar，比 Expand-Archive 快）→ `xcopy /E /Y /Q` 覆盖 → 清临时 → `start "" "<exe>" <args>` → 自删；用 `DETACHED_PROCESS (0x8)` 拉起。
+    **注意**：早先用 `find "<pid>"` 匹配行文本会被"内存占用数字"误命中，改成按 exe 名匹配。
+  - 开机自启：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，值名 `XiyuChat`，值 `"<exe>" --tray`；`autostart_enabled()` / `set_autostart()`。
+  - 安装位置记忆：`HKCU\Software\XiyuChat` 的 `InstallPath` / `DataDir`；`remember_paths()` / `remembered()`。
+- `xiyu_ui/tray.py`（纯 ctypes 托盘，不引 pystray）
+  - 独立线程跑 Win32 消息循环：`RegisterClassExW` + `CreateWindowExW(HWND_MESSAGE=-3)` + `Shell_NotifyIconW` + `GetMessageW`。
+  - 图标优先 `assets/icon.ico`，没有就用 `ExtractIconExW(sys.executable)` 取 exe 里嵌的图标，再不行 `IDI_APPLICATION`。
+  - 左键单击 → 主界面；右键 → `TrackPopupMenu`（TPM_RETURNCMD）三项：打开主界面 / 快捷聊天 / 退出。
+  - 线程里拿到的点击只 `ui_q.put(...)`，由 `App._poll` 在 Tk 线程执行，杜绝跨线程操作 Tk。
+  - **坑**：`WNDPROC` 必须用 `c_ssize_t` 声明 lParam/wParam 并给 `DefWindowProcW` 设 argtypes，否则 64 位下回调抛 `OverflowError: int too long to convert`（每次消息刷一屏 traceback）。
+
+### 改动
+
+- `xiyu_core/storage.py`：`DEFAULT_CONFIG` 加 `close_to_tray / auto_update / update_policy / silent_update / autostart`（`load_config` 会按默认表补齐，旧配置自动兼容）。
+- `main.py`：解析 `--tray`（开机自启，直接进托盘）、`--update`（更新后拉起，顺带清 `%TEMP%\XiyuUpdate` 里的旧 zip）。
+- `xiyu_ui/app.py`
+  - `main(start_hidden=)` 控制是否一开始就 `deiconify`。
+  - `_build` 里标题栏下加一条默认隐藏的更新提示条（`self.upd_bar`，点文字触发 `_update_now()`，点 × 关闭）。
+  - `_start_tray()` / 三种托盘动作 → `_show_window(quick=True)` 复用 `_set_input` + `_send()`；`_quick_chat()` 是置顶小窗（单行 Entry + 回车发送）。
+  - `_on_close`：`close_to_tray` 且有托盘时改为 `withdraw()` + 气泡提示；`_quit_app()` 置 `_really_close` 后真退。
+  - `_auto_check_update()`：启动 2.5 秒后查版本，`silent = START_HIDDEN and silent_update`；发现新版弹提示条，静默模式直接下载。
+  - 下载在后台线程，进度经 `ui_q("progress")` 回报；`_apply_downloaded` 调 `apply_update`，静默场景重启用 `--tray`。
+  - 安装目录不可写（如装到 Program Files）不硬替换，提示"打开发布页手动覆盖安装"（数据在数据目录，不受影响）。
+- `xiyu_ui/dialogs.py`：`SettingsWindow` 新增第 5 个页签「更新与启动」——当前版本 + 「检查更新」按钮、自动检查开关、更新策略三档单选、静默更新、开机自启、关闭到托盘、打开安装目录；`_save()` 把这几项写进 cfg 并调 `updater.set_autostart()`。
+- `installer/installer.py`
+  - 读 `HKCU\Software\XiyuChat`（`InstallPath`/`DataDir`）+ `location.json` 兜底 + 扫 `%LOCALAPPDATA%\Programs\XiyuChat`，作为安装向导默认值；安装完写回注册表。
+  - 覆盖安装前 `taskkill /f /im Xiyu.exe` 并等 1.2 秒，避免 `_internal` 里的 dll 被占用。
+  - 新增 `--update` 参数：跳过欢迎页，只走「安装位置 → 选项」两页（数据目录沿用记住的值）。
+- `README.md`：功能列表补托盘、自动更新、安装位置记忆三条。
+
+### 自测记录
+
+- `py_compile` 全部通过（main / updater / storage / app / tray / dialogs / installer）。
+- `latest_release()` 实测走镜像 0.7s 返回 `1.0.0`、15 个资产。
+- `Tray.start()` → ready=True、气泡与 tip 更新正常、`stop()` 正常退出（修完 lParam 声明后无 traceback）。
+- `python main.py --tray` 静默启动 8 秒无异常输出。
+
+### 待确认
+
+- 「静默更新」目前定义为：**开机自启（`--tray`）启动时**若开关打开且策略允许，则后台下载 + 自动替换 + 以 `--tray` 重启；非自启启动只出提示条。用户尚未回话。

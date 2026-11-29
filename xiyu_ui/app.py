@@ -1,11 +1,13 @@
 """戏语 · 主窗口与程序入口。"""
 import ctypes
+import os
 import queue
+import sys
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from xiyu_core import paths, storage, llm, engine, memory
+from xiyu_core import paths, storage, llm, engine, memory, updater
 from .chat_view import ChatView
 from .dialogs import SettingsWindow, CharacterDialog, MemoryWindow
 from .theme import (C_BG, C_CARD, C_TEXT, C_TEXT_SUB, C_LINE, C_ACCENT, C_ACCENT_SOFT,
@@ -14,6 +16,9 @@ from .theme import (C_BG, C_CARD, C_TEXT, C_TEXT_SUB, C_LINE, C_ACCENT, C_ACCENT
 from .widgets import RoundButton
 
 PLACEHOLDER = "说点什么…   （Enter 发送，Shift+Enter 换行）"
+
+# 由 main() 根据启动参数设置：真 = 开机自启，直接进托盘不弹窗口
+START_HIDDEN = False
 
 
 class App:
@@ -33,6 +38,12 @@ class App:
         self.memory_cache = {}
         self.marks = {}
         self._summarizing = set()
+        self.ui_q = queue.Queue()      # 托盘线程 → 主线程
+        self.tray = None
+        self._quick_win = None
+        self._really_close = False
+        self.update_info = None
+        self._updating = False
 
         self._sanitize()
         self._build()
@@ -41,9 +52,12 @@ class App:
         self._restore_last()
 
         self.root.bind("<F2>", lambda e: self._open_settings())
+        self.root.bind("<Escape>", lambda e: self._hide_to_tray() if self._tray_mode() else None)
         self.root.after(60, self._poll)
         self.root.after(150, self._first_run_check)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._start_tray()
+        self.root.after(2500, self._auto_check_update)
 
     # ================= 数据整理 =================
     def _char(self, cid):
@@ -81,6 +95,7 @@ class App:
         # 顶部标题栏
         banner = tk.Frame(root, bg=C_BANNER, height=int(64 * self.scale))
         banner.pack(fill="x")
+        self.banner = banner
         banner.pack_propagate(False)
         tk.Label(banner, text="戏 语", bg=C_BANNER, fg="#FFFFFF",
                  font=font(20, bold=True)).pack(side="left", padx=(22, 10))
@@ -88,6 +103,18 @@ class App:
                  bg=C_BANNER, fg=C_BANNER_SUB, font=font(9)).pack(side="left", pady=(6, 0))
         RoundButton(banner, "设置 (F2)", self._open_settings, bg="#2E3442", hover="#3B4252",
                     parent_bg=C_BANNER, height=30, padx=14).pack(side="right", padx=18)
+
+        # 新版本提示条（默认不显示）
+        self.upd_bar = tk.Frame(root, bg="#FFF6E5", height=int(34 * self.scale))
+        self.upd_bar.pack_propagate(False)
+        self.upd_label = tk.Label(self.upd_bar, text="", bg="#FFF6E5", fg="#8A5B00",
+                                  font=font(9), anchor="w", cursor="hand2")
+        self.upd_label.pack(side="left", padx=18)
+        self.upd_label.bind("<Button-1>", lambda e: self._update_now())
+        self.upd_close = tk.Label(self.upd_bar, text="×", bg="#FFF6E5", fg="#8A5B00",
+                                  font=font(11), cursor="hand2")
+        self.upd_close.pack(side="right", padx=14)
+        self.upd_close.bind("<Button-1>", lambda e: self.upd_bar.pack_forget())
 
         # 工具栏
         tool = tk.Frame(root, bg=C_BG)
@@ -740,8 +767,30 @@ class App:
                 ev = self.q.get_nowait()
                 if ev and ev[0] == "mem":
                     self._handle_memory(ev)
+                elif ev and ev[0] == "note":
+                    self.lbl_input_tip.configure(text=ev[1])
                 else:
                     self._handle(ev)
+        except queue.Empty:
+            pass
+        try:
+            while True:
+                kind, payload = self.ui_q.get_nowait()
+                if kind == "show":
+                    self._show_window()
+                elif kind == "quick":
+                    self._show_window(quick=True)
+                elif kind == "quit":
+                    self._quit_app()
+                elif kind == "update":
+                    self._on_update_result(*payload)
+                elif kind == "progress":
+                    self.upd_label.configure(text="正在下载新版本… " + payload)
+                elif kind == "downloaded":
+                    self._apply_downloaded(payload)
+                elif kind == "update_error":
+                    self._updating = False
+                    self.upd_label.configure(text="更新失败：" + payload)
         except queue.Empty:
             pass
         self.root.after(60, self._poll)
@@ -776,13 +825,217 @@ class App:
         if sid == self.current:
             self.chat_view.append_message(msg)
 
-    # ================= 关闭 =================
-    def _on_close(self):
+    # ================= 托盘 =================
+    def _icon_path(self):
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        p = os.path.join(base, "assets", "icon.ico")
+        return p if os.path.isfile(p) else ""
+
+    def _tray_mode(self):
+        return bool(self.cfg.get("close_to_tray", True)) and self.tray is not None and self.tray.ready
+
+    def _start_tray(self):
+        if sys.platform != "win32":
+            return
+        try:
+            from .tray import Tray
+            self.tray = Tray(self._icon_path(),
+                             on_show=lambda: self.ui_q.put(("show", 0)),
+                             on_quick=lambda: self.ui_q.put(("quick", 0)),
+                             on_quit=lambda: self.ui_q.put(("quit", 0)))
+            self.tray.start()
+        except Exception:
+            self.tray = None
+
+    def _hide_to_tray(self):
         try:
             self.cfg["last_session"] = self.current or ""
             storage.save_config(self.cfg)
         except Exception:
             pass
+        self.root.withdraw()
+        if self.tray:
+            self.tray.notify("戏语还在运行", "窗口已收到托盘，右键图标可以打开或退出。")
+
+    def _show_window(self, quick=False):
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.attributes("-topmost", True)
+            self.root.after(200, lambda: self.root.attributes("-topmost", False))
+            self.root.focus_force()
+        except Exception:
+            pass
+        if quick:
+            self._quick_chat()
+        else:
+            try:
+                self.txt_input.focus_set()
+            except Exception:
+                pass
+
+    def _quick_chat(self):
+        """托盘菜单里的「快捷聊天」：一个小输入框，直接把话发到当前会话。"""
+        try:
+            if self._quick_win and self._quick_win.winfo_exists():
+                self._quick_win.deiconify()
+                self._quick_entry.focus_set()
+                return
+        except Exception:
+            pass
+        win = tk.Toplevel(self.root)
+        self._quick_win = win
+        win.title("快捷聊天")
+        win.configure(bg=C_CARD)
+        win.transient(self.root)
+        win.resizable(False, False)
+        win.attributes("-topmost", True)
+        w, h = 460, 150
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry("%dx%d+%d+%d" % (w, h, sw - w - 40, sh - h - 80))
+        tk.Label(win, text="说一句，直接发到当前会话", bg=C_CARD, fg=C_TEXT_SUB,
+                 font=font(9), anchor="w").pack(fill="x", padx=16, pady=(12, 4))
+        self._quick_entry = tk.Entry(win, font=font(11), relief="flat", bg="#F5F6FA",
+                                     fg=C_TEXT, insertbackground=C_TEXT,
+                                     highlightthickness=1, highlightbackground=C_LINE,
+                                     highlightcolor=C_ACCENT)
+        self._quick_entry.pack(fill="x", padx=16, ipady=6)
+        self._quick_entry.bind("<Return>", lambda e: self._quick_send())
+        row = tk.Frame(win, bg=C_CARD)
+        row.pack(fill="x", padx=16, pady=10)
+        self._quick_entry.focus_set()
+        RoundButton(row, "发送", self._quick_send, bg=C_ACCENT, height=30, padx=16,
+                    parent_bg=C_CARD).pack(side="right")
+        RoundButton(row, "关闭", lambda: win.destroy(), bg=C_CARD, fg=C_TEXT_SUB,
+                    hover=C_ACCENT_SOFT, outline=C_LINE, height=30, padx=14,
+                    parent_bg=C_CARD).pack(side="right", padx=8)
+
+    def _quick_send(self):
+        text = self._quick_entry.get().strip()
+        if not text:
+            return
+        self._quick_entry.delete(0, "end")
+        self._show_window()
+        try:
+            self._set_input(text)
+        except Exception:
+            pass
+        self._send()
+        try:
+            self._quick_win.destroy()
+        except Exception:
+            pass
+
+    def _quit_app(self):
+        self._really_close = True
+        self._on_close()
+
+    # ================= 更新 =================
+    def _auto_check_update(self):
+        if not self.cfg.get("auto_update", True):
+            return
+        if self.cfg.get("update_policy", "all") == "off":
+            return
+        silent = START_HIDDEN and bool(self.cfg.get("silent_update", True))
+        self._check_update_async(silent=silent, manual=False)
+
+    def _check_update_async(self, silent=False, manual=False):
+        def work():
+            try:
+                info = updater.latest_release()
+                ok = updater.should_update(info, paths.VERSION,
+                                           self.cfg.get("update_policy", "all"))
+                self.ui_q.put(("update", (True, info, ok, silent, manual)))
+            except Exception as e:
+                self.ui_q.put(("update", (False, str(e), False, silent, manual)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_result(self, ok, info, need, silent, manual):
+        if not ok:
+            if manual:
+                messagebox.showwarning("检查更新", "暂时连不上更新服务器：\n%s" % info, parent=self.root)
+            return
+        self.update_info = info
+        if not need:
+            if manual:
+                messagebox.showinfo("检查更新", "已经是最新版本（%s）。" % paths.VERSION, parent=self.root)
+            return
+        text = "发现新版本 %s（当前 %s）　点这里更新" % (info["version"], paths.VERSION)
+        self.upd_label.configure(text=text)
+        try:
+            self.upd_bar.pack(fill="x", after=self.banner)
+        except Exception:
+            self.upd_bar.pack(fill="x")
+        if silent:
+            self._update_now(quiet=True)
+        elif not manual and self.tray:
+            self.tray.notify("戏语有新版本", "%s 可以更新了，点主界面上的提示条。" % info["version"])
+
+    def _update_now(self, quiet=False):
+        if not self.update_info or self._updating:
+            return
+        asset = updater.pick_asset(self.update_info, "update")
+        if not asset:
+            if not quiet:
+                messagebox.showwarning("更新", "这个版本没有找到 Windows 安装包，先打开发布页手动下载。",
+                                       parent=self.root)
+            updater.open_release_page()
+            return
+        target = updater.install_dir()
+        if not updater.writable(target):
+            if not quiet:
+                messagebox.showwarning(
+                    "更新", "程序目录没有写入权限，没法自动替换。\n"
+                          "点确定打开发布页，下载安装包覆盖安装即可（角色和聊天记录不受影响）。",
+                    parent=self.root)
+            updater.open_release_page()
+            return
+        self._updating = True
+        self.upd_label.configure(text="正在下载 %s …" % asset["name"])
+        if not quiet:
+            self._show_window()
+
+        def work():
+            try:
+                def prog(done, total):
+                    if total:
+                        pct = int(done * 100 / total)
+                        self.ui_q.put(("progress", "%d%%" % pct))
+                    else:
+                        self.ui_q.put(("progress", "%.1f MB" % (done / 1048576.0)))
+                path = updater.download(asset, progress=prog)
+                self.ui_q.put(("downloaded", path))
+            except Exception as e:
+                self.ui_q.put(("update_error", str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_downloaded(self, path):
+        self.upd_label.configure(text="下载完成，正在重启安装…")
+        hidden = START_HIDDEN and bool(self.cfg.get("silent_update", True))
+        try:
+            updater.apply_update(path, target=updater.install_dir(),
+                                 launch_args=("--tray" if hidden else ""))
+        except Exception as e:
+            self._updating = False
+            messagebox.showerror("更新", "替换文件失败：%s" % e, parent=self.root)
+            return
+        self.root.after(400, self._quit_app)
+
+    # ================= 关闭 =================
+    def _on_close(self):
+        if self._tray_mode() and not getattr(self, "_really_close", False):
+            self._hide_to_tray()
+            return
+        try:
+            self.cfg["last_session"] = self.current or ""
+            storage.save_config(self.cfg)
+        except Exception:
+            pass
+        if self.tray:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
         self.root.destroy()
 
 
@@ -814,7 +1067,9 @@ def _setup_style(root):
     st.map("Vertical.TScrollbar", background=[("active", "#C9CFDB")])
 
 
-def main():
+def main(start_hidden=False):
+    global START_HIDDEN
+    START_HIDDEN = bool(start_hidden)
     _dpi_aware()
     paths.ensure_dirs()
     root = tk.Tk()
@@ -835,7 +1090,8 @@ def main():
     h = int(min(770 * scale, sh * 0.88))
     root.geometry("%dx%d+%d+%d" % (w, h, (sw - w) // 2, max(0, (sh - h) // 2 - 20)))
     root.minsize(int(900 * scale), int(600 * scale))
-    root.deiconify()
+    if not START_HIDDEN:
+        root.deiconify()
     App(root, scale)
     root.mainloop()
 

@@ -5,14 +5,22 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox
+
+try:
+    import winreg
+except Exception:                                    # 非 Windows 平台
+    winreg = None
 
 APP_NAMES = {"zh": "戏语", "en": "XiyuChat"}
 VERSION = "1.0.0"
 DESKTOP_NAME = "戏语"
 MENU_NAME = "戏语"
 EXE_NAME = "Xiyu.exe"
+
+REG_KEY = r"Software\XiyuChat"
 
 BG = "#FFFFFF"
 CARD = "#FFFFFF"
@@ -30,12 +38,63 @@ def resource(name):
     return os.path.join(base, name)
 
 
+def remembered():
+    """上次安装的位置（注册表优先，其次 location.json）。"""
+    out = {}
+    if winreg:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, REG_KEY) as k:
+                for name, key in (("InstallPath", "install"), ("DataDir", "data")):
+                    try:
+                        val = winreg.QueryValueEx(k, name)[0]
+                        if val and os.path.isdir(val) or (val and key == "install"):
+                            out[key] = val
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    if "data" not in out:
+        try:
+            with open(location_file(), "r", encoding="utf-8") as f:
+                d = json.load(f).get("data_dir")
+            if d:
+                out["data"] = d
+        except Exception:
+            pass
+    if "install" not in out:
+        # 从"程序"目录里找一个装过的
+        for cand in (os.path.join(os.environ.get("LOCALAPPDATA") or "", "Programs", "XiyuChat"),
+                     os.path.join(os.environ.get("PROGRAMFILES") or "", "XiyuChat")):
+            if cand and os.path.isfile(os.path.join(cand, EXE_NAME)):
+                out["install"] = cand
+                break
+    return out
+
+
+def remember(install, data):
+    if not winreg:
+        return
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, REG_KEY, 0,
+                                winreg.KEY_WRITE) as k:
+            winreg.SetValueEx(k, "InstallPath", 0, winreg.REG_SZ, install)
+            winreg.SetValueEx(k, "DataDir", 0, winreg.REG_SZ, data)
+    except Exception:
+        pass
+
+
 def default_install_dir():
+    got = remembered().get("install")
+    if got:
+        return got
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     return os.path.join(base, "Programs", "XiyuChat")
 
 
 def default_data_dir():
+    got = remembered().get("data")
+    if got:
+        return got
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
     return os.path.join(base, "XiyuChat", "Data")
 
@@ -46,18 +105,19 @@ def location_file():
 
 
 class Wizard(tk.Tk):
-    def __init__(self, app_src=None):
+    def __init__(self, app_src=None, update_mode=False):
         super().__init__()
         self.app_src = app_src or resource("app")
-        self.title("戏语 · 安装向导")
+        self.update_mode = update_mode
+        self.title("戏语 · %s" % ("更新" if update_mode else "安装向导"))
         self.configure(bg=BG)
         self.resizable(False, False)
         self.install_dir = tk.StringVar(value=default_install_dir())
         self.data_dir = tk.StringVar(value=default_data_dir())
-        self.desktop_sc = tk.BooleanVar(value=True)
-        self.menu_sc = tk.BooleanVar(value=True)
+        self.desktop_sc = tk.BooleanVar(value=not update_mode)
+        self.menu_sc = tk.BooleanVar(value=not update_mode)
         self.run_after = tk.BooleanVar(value=True)
-        self.page = 0
+        self.page = 1 if update_mode else 0
         self._center()
         try:
             icon = resource("icon.ico")
@@ -74,6 +134,11 @@ class Wizard(tk.Tk):
         self.next_btn.pack(side="right")
         self.back_btn.pack(side="right", padx=(0, 10))
         self._render()
+
+    def _pages(self):
+        if self.update_mode:
+            return [self._page_install_dir, self._page_options]
+        return [self._page_welcome, self._page_install_dir, self._page_data_dir, self._page_options]
 
     # ---------- 基础 ----------
     def _center(self):
@@ -125,9 +190,11 @@ class Wizard(tk.Tk):
     # ---------- 页面 ----------
     def _render(self):
         self._clear()
-        pages = [self._page_welcome, self._page_install_dir, self._page_data_dir, self._page_options]
+        pages = self._pages()
+        self.page = min(self.page, len(pages) - 1)
         pages[self.page]()
-        self.back_btn.configure(state="normal" if self.page > 0 else "disabled")
+        self.back_btn.configure(state="normal" if self.page > 0 else "disabled",
+                                text="上一步" if not self.update_mode else "重选位置")
         last = self.page == len(pages) - 1
         self.next_btn.configure(text="安装" if last else "下一步",
                                 command=self._do_install if last else self._next)
@@ -150,7 +217,14 @@ class Wizard(tk.Tk):
                  font=(FONT, 9), anchor="w").pack(fill="x", pady=(14, 0))
 
     def _page_install_dir(self):
-        self._title("选择安装位置", "程序文件会装到这里，大约占用 30 MB。卸载时删除该目录即可。")
+        mine = remembered().get("install")
+        sub = "程序文件会装到这里，大约占用 30 MB。卸载时删除该目录即可。"
+        if mine and os.path.normcase(mine) == os.path.normcase(self.install_dir.get()):
+            sub = ("检测到上次是装在这里的，默认就填这个位置；想换地方可以直接改下面的路径。"
+                   if self.update_mode else
+                   "程序文件会装到这里，大约占用 30 MB。\n"
+                   "这里填的是你上次用的安装位置，想换地方直接改下面的路径。")
+        self._title("选择安装位置", sub)
         self._path_row(self.install_dir, "安装目录")
 
     def _page_data_dir(self):
@@ -174,11 +248,16 @@ class Wizard(tk.Tk):
         self.lbl_status.pack(fill="x", pady=(14, 0))
 
     # ---------- 流程 ----------
+    def _cur_page_fn(self):
+        pages = self._pages()
+        return pages[min(self.page, len(pages) - 1)]
+
     def _next(self):
-        if self.page == 1 and not self.install_dir.get().strip():
+        fn = self._cur_page_fn()
+        if fn == self._page_install_dir and not self.install_dir.get().strip():
             messagebox.showwarning("提示", "请填写安装目录", parent=self)
             return
-        if self.page == 2 and not self.data_dir.get().strip():
+        if fn == self._page_data_dir and not self.data_dir.get().strip():
             messagebox.showwarning("提示", "请填写数据目录", parent=self)
             return
         self.page += 1
@@ -198,13 +277,25 @@ class Wizard(tk.Tk):
                 return
         self.next_btn.configure(state="disabled", text="正在安装…")
         self.back_btn.configure(state="disabled")
-        self.lbl_status.configure(text="正在复制程序文件…")
+        self.lbl_status.configure(text="正在关闭正在运行的戏语并复制程序文件…")
         threading.Thread(target=self._install_worker, args=(target, data), daemon=True).start()
+
+    @staticmethod
+    def _kill_running():
+        """覆盖安装前先关掉旧进程，否则 _internal 里的 dll 会被占用。"""
+        try:
+            subprocess.run(["taskkill", "/f", "/im", EXE_NAME],
+                           capture_output=True, text=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            time.sleep(1.2)
+        except Exception:
+            pass
 
     def _install_worker(self, target, data):
         try:
             if not os.path.isdir(self.app_src):
                 raise RuntimeError("安装包缺少程序文件，请重新下载安装包")
+            self._kill_running()
             os.makedirs(target, exist_ok=True)
             for name in os.listdir(self.app_src):
                 s = os.path.join(self.app_src, name)
@@ -223,6 +314,7 @@ class Wizard(tk.Tk):
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"data_dir": data}, f, ensure_ascii=False, indent=2)
             os.replace(tmp, loc)
+            remember(target, data)
 
             self._write_uninstaller(target, data)
             exe = os.path.join(target, EXE_NAME)
@@ -297,4 +389,6 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if "--app-src" in args:
         app_src = args[args.index("--app-src") + 1]
-    Wizard(app_src).mainloop()
+    update_mode = "--update" in args
+    # 更新模式下数据目录沿用记住的值，不进数据目录页
+    Wizard(app_src, update_mode=update_mode).mainloop()

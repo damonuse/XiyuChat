@@ -8,7 +8,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 
-from xiyu_core import llm, paths, storage, usage
+from xiyu_core import llm, paths, storage, usage, updater
 from .theme import (C_BG, C_CARD, C_TEXT, C_TEXT_SUB, C_ACCENT, C_ACCENT_DARK,
                     C_LINE, C_DANGER, C_ACCENT_SOFT, FONT_FAMILY, font)
 
@@ -307,6 +307,65 @@ class SettingsWindow(tk.Toplevel):
                   "换机器后需要在「接口连接」页重新填写。"
               ).pack(fill="x", pady=(12, 0))
 
+        # --- 更新与启动页 ---
+        p6 = tk.Frame(nb, bg=C_CARD, padx=4, pady=12)
+        nb.add(p6, text="  更新与启动  ")
+
+        tk.Label(p6, text="当前版本", bg=C_CARD, fg=C_TEXT, font=font(10, bold=True),
+                 anchor="w").pack(fill="x")
+        vrow = tk.Frame(p6, bg=C_CARD)
+        vrow.pack(fill="x", pady=(4, 0))
+        tk.Label(vrow, text=paths.VERSION, bg=C_CARD, fg=C_TEXT_SUB, font=font(10),
+                 anchor="w").pack(side="left")
+        flat_button(vrow, "检查更新", self._check_update, kind="plain",
+                    padx=12, pady=3).pack(side="left", padx=12)
+        self.lbl_upd = tk.Label(vrow, text="", bg=C_CARD, fg=C_TEXT_SUB, font=font(9),
+                                anchor="w")
+        self.lbl_upd.pack(side="left")
+
+        self.v_auto_update = tk.BooleanVar(value=bool(self.cfg.get("auto_update", True)))
+        tk.Checkbutton(p6, text="启动时自动检查更新（走国内加速镜像，不需要梯子）",
+                       variable=self.v_auto_update, bg=C_CARD, fg=C_TEXT,
+                       activebackground=C_CARD, font=font(10), anchor="w",
+                       selectcolor="#FFFFFF").pack(fill="x", pady=(12, 0))
+
+        tk.Label(p6, text="更新策略", bg=C_CARD, fg=C_TEXT, font=font(10, bold=True),
+                 anchor="w").pack(fill="x", pady=(10, 2))
+        self.v_policy = tk.StringVar(value=str(self.cfg.get("update_policy", "all")))
+        for val, txt in (("all", "任何新版本都提醒更新"),
+                         ("major", "只在大版本或严重 bug 修复时提醒"),
+                         ("off", "完全不检查、不更新")):
+            tk.Radiobutton(p6, text=txt, value=val, variable=self.v_policy,
+                           bg=C_CARD, fg=C_TEXT, activebackground=C_CARD,
+                           font=font(10), anchor="w", selectcolor="#FFFFFF",
+                           highlightthickness=0).pack(fill="x", pady=1)
+
+        self.v_silent = tk.BooleanVar(value=bool(self.cfg.get("silent_update", True)))
+        tk.Checkbutton(p6, text="静默更新：开机自启时后台直接下好并自动替换，下次打开就是新版",
+                       variable=self.v_silent, bg=C_CARD, fg=C_TEXT,
+                       activebackground=C_CARD, font=font(10), anchor="w",
+                       selectcolor="#FFFFFF").pack(fill="x", pady=(8, 0))
+
+        self.v_autostart = tk.BooleanVar(value=bool(self.cfg.get("autostart", False)))
+        tk.Checkbutton(p6, text="开机自动启动（启动后直接待在托盘里，不弹窗口）",
+                       variable=self.v_autostart, bg=C_CARD, fg=C_TEXT,
+                       activebackground=C_CARD, font=font(10), anchor="w",
+                       selectcolor="#FFFFFF").pack(fill="x", pady=(4, 0))
+
+        self.v_close_tray = tk.BooleanVar(value=bool(self.cfg.get("close_to_tray", True)))
+        tk.Checkbutton(p6, text="点关闭按钮时收到托盘（右键托盘图标可打开主界面或退出）",
+                       variable=self.v_close_tray, bg=C_CARD, fg=C_TEXT,
+                       activebackground=C_CARD, font=font(10), anchor="w",
+                       selectcolor="#FFFFFF").pack(fill="x", pady=(4, 0))
+
+        tk.Frame(p6, bg=C_CARD, height=6).pack()
+        flat_button(p6, "打开托盘图标所在的程序目录", self._open_install_dir,
+                    kind="soft", padx=10, pady=3).pack(anchor="w", pady=(6, 0))
+
+        _hint(p6, "更新使用 gh-proxy / ghfast 等公开镜像访问 GitHub，普通网络也能查版本、下安装包。"
+                  "\n关掉「自动检查」和「更新策略」里的关闭档效果一样；静默更新失败时会退回提示手动更新。"
+                  "\n开机自启写在 HKCU 的 Run 键里，勾掉即删除，不写系统服务。").pack(fill="x", pady=(10, 0))
+
         # --- 底部 ---
         foot = tk.Frame(self, bg=C_CARD)
         foot.pack(fill="x", padx=pad, pady=(14, 18))
@@ -433,6 +492,41 @@ class SettingsWindow(tk.Toplevel):
             text="点「保存」后生效：" + ("现有数据会复制到新目录。" if migrate
                                         else "新目录从空白开始。"))
 
+    # ---------- 更新 ----------
+    def _check_update(self):
+        self.lbl_upd.configure(text="正在查询…", fg=C_TEXT_SUB)
+
+        def work():
+            try:
+                info = updater.latest_release()
+                newer = updater.is_newer(info.get("version", "0"), paths.VERSION)
+                if not newer:
+                    msg, ok = "已是最新版本", True
+                else:
+                    msg, ok = "发现新版本 %s" % info.get("version"), False
+            except Exception as e:
+                msg, ok = "查询失败：%s" % str(e)[:60], None
+
+            def done():
+                self.lbl_upd.configure(
+                    text=msg,
+                    fg=C_TEXT_SUB if ok else (C_DANGER if ok is None else C_ACCENT))
+            self.after(0, done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _open_install_dir(self):
+        target = updater.install_dir()
+        try:
+            if sys.platform == "win32":
+                os.startfile(target)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", target])
+            else:
+                subprocess.Popen(["xdg-open", target])
+        except Exception as e:
+            messagebox.showinfo("提示", "无法打开：%s" % e, parent=self)
+
     def _save(self):
         base = self.v_base.get().strip()
         model = self.v_model.get().strip()
@@ -466,8 +560,17 @@ class SettingsWindow(tk.Toplevel):
             "context_turns": max(2, min(100, ctx)),
             "memory_enabled": bool(self.v_memory.get()),
             "balance_auto_refresh": bool(self.v_auto_balance.get()),
+            "auto_update": bool(getattr(self, "v_auto_update", tk.BooleanVar(value=True)).get()),
+            "update_policy": getattr(self, "v_policy", tk.StringVar(value="all")).get(),
+            "silent_update": bool(getattr(self, "v_silent", tk.BooleanVar(value=True)).get()),
+            "autostart": bool(getattr(self, "v_autostart", tk.BooleanVar(value=False)).get()),
+            "close_to_tray": bool(getattr(self, "v_close_tray", tk.BooleanVar(value=True)).get()),
             "onboarded": True,
         })
+        try:
+            updater.set_autostart(cfg["autostart"])
+        except Exception:
+            pass
         # 数据目录有改动时先切换（必要时先把现有数据复制过去），再往新目录写配置
         new_dir = self.new_data_dir
         if new_dir and os.path.abspath(new_dir) != paths.DATA_DIR:

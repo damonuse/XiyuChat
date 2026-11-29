@@ -16,11 +16,31 @@ def _enable_x11_threads():
         pass
 
 
+def _args():
+    """Windows 托盘相关启动参数：--tray（开机自启，直接进托盘）/ --update（更新后静默拉起）。"""
+    argv = sys.argv[1:]
+    hidden = "--tray" in argv or "--minimized" in argv or "--update" in argv
+    if "--update" in argv:
+        try:
+            # 更新完成后自动清掉临时包
+            import glob
+            import tempfile
+            for p in glob.glob(os.path.join(tempfile.gettempdir(), "XiyuUpdate", "*.zip")):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+    return hidden
+
+
 _enable_x11_threads()
 
 from xiyu_ui import terms
 from xiyu_ui.app import main
 
 if __name__ == "__main__":
+    hidden = _args()
     terms.gate()
-    main()
+    main(start_hidden=hidden)

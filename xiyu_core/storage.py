@@ -20,6 +20,11 @@ DEFAULT_CONFIG = {
     "memory_every": 12,
     "onboarded": False,
     "last_session": "",
+    "close_to_tray": True,
+    "auto_update": True,
+    "update_policy": "all",
+    "silent_update": True,
+    "autostart": False,
 }
 
 PRESETS = {
