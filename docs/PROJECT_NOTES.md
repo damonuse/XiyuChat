@@ -348,3 +348,14 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 验证：批量 JSON {"world":"架空学院…","characters":[甲,乙]} → parse_characters_json 返回 2、parse_group_world 返回 world；两个文件 py_compile 通过。GUI 全流程需在打包后的实机确认（开发机不便抢用户正在用的窗口）。
 
 已知未处理：parse_character_json（单角色路径）语义未变，单角色 JSON 仍需点"保存"。
+
+---
+
+## 18. 版本号 1.0.0 → 1.1.0（2026-11-29）
+
+原因：`updater.should_update` 用 `parse_version` 比版本号，`is_newer` 只认严格更大。只要一直挂在 1.0.0，已安装用户点"检查更新"永远得到"已是最新"，自动更新等于失效；用户 19:28 装的就是 1.0.0，这轮改完他也收不到。
+
+处理：把桌面 `xiyu_core/paths.py`、`installer/installer.py`、CI `env.VERSION`、Android `versionName/versionCode(100→110)`、iOS `MARKETING_VERSION/CFBundleShortVersionString`、README 下载表全部改成 1.1.0。CI 的 `softprops/action-gh-release` 用 `tag_name: v${VERSION}`，dispatch 时会自己建 `v1.1.0` 这个 Release 并上传 15 个资产，不用手工建；正文照样可以用网页编辑器补。
+
+注意：旧的 `v1.0.0` Release 保留，作为历史版本；`latest_release()` 取 `/releases/latest`，会自动指向 v1.1.0。以后每次发版都要递增，否则自动更新不触发——这是硬性规矩。
+
