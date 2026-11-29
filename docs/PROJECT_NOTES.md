@@ -390,3 +390,28 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 
 补充（1.1.2）：自动下载那条分支加了 `sys.platform == "win32"` 判断，`_update_now` 在非 Windows 上也直接 `open_release_page()`，避免 Linux / macOS 用户被自动拉去下 Windows 的 12MB zip 再失败。1.1.2 只为修这一条，桌面端其余行为不变。
 
+
+---
+
+## 20. WinError 32：多实例抢同一个文件 + 替换永远失败（2026-11-30）
+
+用户报「更新下载失败，WinError 32 另一个程序正在使用此文件」。
+
+现场：`%TEMP%\XiyuUpdate\apply_update.log` 里同一份日志出现三轮更新（07:05:23 / 07:06:19 / 07:06:41），每轮 `copy done, errors=21`，而 `D:\...\XiyuChat\Xiyu.exe` 的 `LastWriteTime` 还停在 1.1.1 的构建时间（12:23:04），部分 `_internal` 文件已是 1.1.2（13:21）。也就是：**exe 从来没被替换成功，版本号一直是 1.1.1，所以每次启动都又检测到 1.1.2，再更新、再失败**。多个实例还会同时往 `XiyuUpdate\Xiyu-1.1.2-windows-x64.zip` / `.part` 写，于是报 WinError 32。
+
+**根因两条**
+
+1. `updater.download` 目标文件名固定（`asset["name"]`），`.part` 也固定。多开窗口时两个进程同时写同一个 `.part`，`open(..., "wb")` 直接 `PermissionError [WinError 32]`。
+2. `apply_update` 生成的 PS 脚本只 `while (Get-Process -Id <自己的 pid>)`，**别的 Xiyu 实例还开着**，`Xiyu.exe` 被映射在那些进程里，`Copy-Item -Force` 覆盖不了；脚本用 `-ErrorAction SilentlyContinue` 把报错全吞了，只打印 `$Error.Count`，然后照样 `Start-Process` 拉起旧 exe——死循环。
+
+**改法**
+
+- `download`：先看 `dest` 是否已存在且大小 ≥ 声明大小的 98%，是就直接复用（还回调一次进度）；`.part` 改成 `dest + ".<pid>.part"`；遇到 `PermissionError` / `winerror==32` 换一个新名字重试。
+- `apply_update` 脚本：
+  - 先等自己的 pid（最多 20 秒，超时强杀），再 `while (Get-Process -Name 'Xiyu')` 等**所有**实例退出，最多 15 秒，之后 `Stop-Process -Force`。
+  - 拷贝改成 4 次重试循环，`Copy-Item -ErrorAction Stop` + `$Error.Clear()`，每次打印具体错误。
+  - 校验：比较 `src\Xiyu.exe` 与 `目标\Xiyu.exe` 的字节数，一致才算成功；成功才删 zip，失败保留 zip 供下次复用（此时不会重复下载）。
+  - 日志记录每步，包括 attempt N、src/dst exe 大小、COPY FAILED / zip kept。
+
+版本升到 1.1.3。
+

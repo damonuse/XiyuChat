@@ -154,11 +154,26 @@ def pick_asset(info, kind="update"):
 
 # ---------------- 下载 ----------------
 def download(asset, dest_dir=None, progress=None, timeout=30):
-    """下载资产，返回本地文件路径。progress(done, total) 会被反复调用。"""
+    """下载资产，返回本地文件路径。progress(done, total) 会被反复调用。
+
+    - 已经下好的包（大小对得上）直接复用，不重复下：多开几个窗口时不会再一起去抢同一个文件。
+    - 临时文件带 pid，避免两个进程写同一个 .part 撞出 WinError 32。
+    """
     dest_dir = dest_dir or os.path.join(tempfile.gettempdir(), "XiyuUpdate")
     os.makedirs(dest_dir, exist_ok=True)
     dest = os.path.join(dest_dir, asset["name"])
-    part = dest + ".part"
+    want = int(asset.get("size") or 0)
+    try:
+        if os.path.exists(dest) and (not want or os.path.getsize(dest) >= want * 0.98):
+            if progress:
+                try:
+                    progress(os.path.getsize(dest), want or os.path.getsize(dest))
+                except Exception:
+                    pass
+            return dest
+    except Exception:
+        pass
+    part = dest + ".%d.part" % os.getpid()
     last = None
     for prefix in MIRRORS:
         url = prefix + asset["url"]
@@ -192,6 +207,8 @@ def download(asset, dest_dir=None, progress=None, timeout=30):
                     os.remove(part)
             except Exception:
                 pass
+            if getattr(e, "winerror", 0) == 32 or isinstance(e, PermissionError):
+                part = dest + ".%d.%d.part" % (os.getpid(), int(time.time()) % 1000)
             continue
     raise RuntimeError("下载失败（最后一条：%s）" % last)
 
@@ -271,9 +288,23 @@ def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None)
 $log = '%s'
 function Say($m) { Add-Content -LiteralPath $log -Value ("[{0}] {1}" -f (Get-Date -Format 'HH:mm:ss'), $m) -Encoding UTF8 }
 Say 'start, waiting for pid %d'
-while (Get-Process -Id %d -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 500 }
+$ticks = 0
+while (Get-Process -Id %d -ErrorAction SilentlyContinue) {
+  Start-Sleep -Milliseconds 500
+  $ticks++
+  if ($ticks -gt 40) { Say 'still alive after 20s, forcing stop'; Stop-Process -Id %d -Force -ErrorAction SilentlyContinue; break }
+}
+# Xiyu.exe 只要还有任何一个实例在跑就会被锁住，等它们都退出（最多再等 15 秒，然后强杀）
+$ticks = 0
+while ($true) {
+  $procs = Get-Process -Name 'Xiyu' -ErrorAction SilentlyContinue
+  if (-not $procs) { break }
+  Start-Sleep -Milliseconds 500
+  $ticks++
+  if ($ticks -gt 30) { Say ('forcing stop of ' + $procs.Count + ' Xiyu process(es)'); $procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; break }
+}
 Start-Sleep -Seconds 1
-Say 'process gone, extracting'
+Say 'all instances gone, extracting'
 New-Item -ItemType Directory -Force -Path '%s' | Out-Null
 try {
   Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force -ErrorAction Stop
@@ -283,16 +314,36 @@ try {
   exit 1
 }
 Say 'copying files'
-Copy-Item -Path (Join-Path '%s' '*') -Destination '%s' -Recurse -Force -ErrorAction SilentlyContinue
-$failed = $Error.Count
-Say ('copy done, errors=' + $failed)
-if (Test-Path -LiteralPath (Join-Path '%s' 'Xiyu.exe')) { Say 'Xiyu.exe in place' } else { Say 'Xiyu.exe missing!' }
+$src = Join-Path '%s' '*'
+$dst = '%s'
+$ok = $false
+for ($i = 1; $i -le 4; $i++) {
+  $Error.Clear()
+  try {
+    Copy-Item -Path $src -Destination $dst -Recurse -Force -ErrorAction Stop
+    if ($Error.Count -eq 0) { $ok = $true }
+  } catch { }
+  if ($Error.Count -gt 0) { Say ('copy attempt ' + $i + ' had ' + $Error.Count + ' error(s), first: ' + $Error[0]) }
+  $newExe = Join-Path $dst 'Xiyu.exe'
+  if (-not (Get-Item -LiteralPath $newExe -ErrorAction SilentlyContinue)) { Say 'Xiyu.exe missing after copy'; Start-Sleep -Seconds 2; continue }
+  $srcLen = (Get-Item -LiteralPath (Join-Path '%s' 'Xiyu.exe')).Length
+  $dstLen = (Get-Item -LiteralPath $newExe).Length
+  Say ('attempt ' + $i + ': src exe ' + $srcLen + ' / dst exe ' + $dstLen)
+  if ($srcLen -eq $dstLen) { $ok = $true; break }
+  Start-Sleep -Seconds 2
+}
+if ($ok) { Say 'copy verified' } else { Say 'COPY FAILED, keeping zip for next try' }
+if ($ok) {
+  Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
+  Say 'zip removed'
+} else {
+  Say 'zip kept'
+}
 Remove-Item -LiteralPath '%s' -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
 %s
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
-""" % (q(log), pid, pid, q(tmp), q(zip_path), q(tmp), q(zip_path),
-       q(src), q(target), q(target), q(tmp), q(zip_path), launch_line)
+""" % (q(log), pid, pid, pid, q(tmp), q(zip_path), q(tmp), q(zip_path),
+       q(src), q(target), q(src), q(zip_path), q(tmp), launch_line)
     with open(script, "w", encoding="utf-8", newline="\n") as f:
         f.write("\ufeff" + body)
     subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
