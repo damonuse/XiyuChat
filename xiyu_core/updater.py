@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import ssl
 import subprocess
 import sys
@@ -294,25 +295,65 @@ def zip_root(zip_path):
     return ""
 
 
-def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None):
-    """等当前进程退出后解压覆盖，再重新启动。返回脚本路径。
+def _layout(target):
+    target = os.path.abspath(target)
+    parent, leaf = os.path.split(target)
+    return parent, leaf, os.path.join(parent, "." + leaf + ".new"), os.path.join(parent, "." + leaf + ".old_")
 
-    用 PowerShell 生成一个 .ps1 来干活，不用 cmd + timeout：
-    窗口程序没有控制台，`timeout` 会直接报 "Input redirection is not supported"
-    然后被当成成功继续往下跑，结果在旧进程还占着 exe 的时候就 xcopy 失败、
-    还把下载好的 zip 删掉，用户那头表现就是"检查到更新但没动静"。
-    这里改成按 PID 轮询进程是否还在，拷贝成功之后才删 zip，全程写日志。
+
+def extract_to_stage(zip_path, target=None):
+    """把新版本解压到安装目录同级的隐藏目录，返回 (stage, src, exe 大小)。
+
+    解压放在 Python 里做：以前交给 PowerShell 的 Expand-Archive，正常窗口里跑没事，
+    但被 CREATE_NO_WINDOW 拉起的无控制台进程解压中文文件名会报"找不到路径"，
+    整次更新直接死在这一步。zipfile 走 Unicode API，不受这个影响。
+    """
+    target = target or install_dir()
+    parent, leaf, stage, _bak = _layout(target)
+    if os.path.isdir(stage):
+        shutil.rmtree(stage, ignore_errors=True)
+    with zipfile.ZipFile(zip_path) as z:
+        z.extractall(stage)
+    root = zip_root(zip_path)
+    src = os.path.join(stage, root) if root else stage
+    size = os.path.getsize(os.path.join(src, "Xiyu.exe"))
+    return stage, src, size
+
+
+def cleanup_old_versions(target=None):
+    """清掉上次更新留下的备份目录（.XiyuChat.old_*/旧的 .new）。"""
+    try:
+        target = target or install_dir()
+        parent, leaf, stage, bak = _layout(target)
+        tag_old, tag_new = os.path.basename(bak), os.path.basename(stage)
+        for name in os.listdir(parent):
+            full = os.path.join(parent, name)
+            if not os.path.isdir(full):
+                continue
+            if name.startswith(tag_old):
+                shutil.rmtree(full, ignore_errors=True)
+            elif name == tag_new and time.time() - os.path.getmtime(full) > 600:
+                shutil.rmtree(full, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None):
+    """等当前进程退出后把新目录换进去，再重新启动。返回脚本路径。
+
+    做法是"先解压到同级隐藏目录，再两次目录改名对调"，全程不碰单个文件：
+    原地覆盖一定会撞上被占用（杀软在扫、残留句柄），换目录只动目录项，几乎不会失败。
     """
     target = target or install_dir()
     exe = exe_path() or os.path.join(target, "Xiyu.exe")
     pid = pid or os.getpid()
-    root = zip_root(zip_path)
+    parent, leaf, stage, _bak = _layout(target)
+    stage, src, size = extract_to_stage(zip_path, target)
     base = os.path.join(tempfile.gettempdir(), "XiyuUpdate")
     os.makedirs(base, exist_ok=True)
     tmp = os.path.join(base, "unpack_%d" % int(time.time()))
     script = os.path.join(base, "apply_update.ps1")
     log = os.path.join(base, "apply_update.log")
-    src = os.path.join(tmp, root) if root else tmp
 
     def q(s):
         return s.replace("'", "''")
@@ -335,7 +376,7 @@ while (Get-Process -Id %d -ErrorAction SilentlyContinue) {
   $ticks++
   if ($ticks -gt 40) { Say 'still alive after 20s, forcing stop'; Stop-Process -Id %d -Force -ErrorAction SilentlyContinue; break }
 }
-# Xiyu.exe 只要还有任何一个实例在跑就会被锁住，等它们都退出（最多再等 15 秒，然后强杀）
+# 只要还有任何一个 Xiyu 实例在跑，安装目录里的文件就还是锁着的，等它们都退出（最多 15 秒，然后强杀）
 $ticks = 0
 while ($true) {
   $procs = Get-Process -Name 'Xiyu' -ErrorAction SilentlyContinue
@@ -345,69 +386,39 @@ while ($true) {
   if ($ticks -gt 30) { Say ('forcing stop of ' + $procs.Count + ' Xiyu process(es)'); $procs | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; break }
 }
 Start-Sleep -Seconds 1
-Say 'all instances gone, extracting'
-New-Item -ItemType Directory -Force -Path '%s' | Out-Null
-try {
-  Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force -ErrorAction Stop
-} catch {
-  Say ('extract failed: ' + $_)
-  Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
-  exit 1
-}
-Say 'staging'
 $dstRoot = '%s'
-$srcRoot = '%s'
+$srcDir = '%s'
 $parent = Split-Path -Parent $dstRoot
 $leaf = Split-Path -Leaf $dstRoot
-$stage = Join-Path $parent ('.' + $leaf + '.new')
-$bakBase = Join-Path $parent ('.' + $leaf + '.old_')
 $ok = $false
-# 不做原地覆盖。原地覆盖一定会撞上"文件被占用"：杀软在扫、资源管理器缩略图、
-# 甚至上一个实例刚被杀掉还没完全松开句柄。改成在旁边铺一份新的，再把整个目录改名对调：
-# 两个 rename 都是目录级操作，不碰单个文件，快且几乎不会失败。
 for ($i = 1; $i -le 3; $i++) {
-  Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-  # 用 robocopy 铺目录：它自带逐文件重试（/R:5 /W:2），碰到杀软临时占用的文件会自己再试，
-# 不会像 Copy-Item 那样因为一个文件失败就整体抛异常。
-  $robo = Start-Process -FilePath "$env:SystemRoot\System32\robocopy.exe" `
-    -ArgumentList @("`"$srcRoot`"", "`"$stage`"", '/E', '/R:5', '/W:2', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') `
-    -NoNewWindow -Wait -PassThru
-  Say ('robocopy exit=' + $robo.ExitCode)
-  if ($robo.ExitCode -ge 8) {
-    Say 'stage failed: robocopy reported errors'
-    Start-Sleep -Seconds 3
-    continue
-  }
-  Say ('attempt ' + $i + ': staged at ' + $stage)
-  $bak = $bakBase + (Get-Date -Format 'HHmmss')
-  $moved = $false
+  $bak = Join-Path $parent ('.' + $leaf + '.old_' + (Get-Date -Format 'HHmmss'))
+  $movedOld = $false
   try {
     [System.IO.Directory]::Move($dstRoot, $bak)
-    $moved = $true
-    [System.IO.Directory]::Move($stage, $dstRoot)
+    $movedOld = $true
+    [System.IO.Directory]::Move($srcDir, $dstRoot)
   } catch {
     Say ('swap failed: ' + $_)
-    if ($moved) {
-      try { [System.IO.Directory]::Move($dstRoot, $stage) } catch { }
+    if ($movedOld) {
       try { [System.IO.Directory]::Move($bak, $dstRoot) } catch { }
       Say 'rolled back to old directory'
     }
-    Start-Sleep -Seconds 2
+    Start-Sleep -Seconds 3
     continue
   }
-  $newExe = Join-Path $dstRoot 'Xiyu.exe'
-  $srcLen = (Get-Item -LiteralPath (Join-Path $srcRoot 'Xiyu.exe')).Length
-  $dstLen = (Get-Item -LiteralPath $newExe -ErrorAction SilentlyContinue).Length
-  Say ('attempt ' + $i + ': src exe ' + $srcLen + ' / dst exe ' + $dstLen)
-  if ($srcLen -eq $dstLen) {
+  $dstLen = (Get-Item -LiteralPath (Join-Path $dstRoot 'Xiyu.exe') -ErrorAction SilentlyContinue).Length
+  Say ('attempt ' + $i + ': expected %d / got ' + $dstLen)
+  if ($dstLen -eq %d) {
     $ok = $true
     Say 'swap done'
+    Remove-Item -LiteralPath (Join-Path $parent ('.' + $leaf + '.new')) -Recurse -Force -ErrorAction SilentlyContinue
     Get-ChildItem -LiteralPath $parent -Directory -Filter ('.' + $leaf + '.old_*') -ErrorAction SilentlyContinue |
       Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     break
   }
-  # 换上去的目录不对，换回来
-  try { [System.IO.Directory]::Move($dstRoot, $stage) } catch { }
+  Say 'size mismatch, rolling back'
+  try { [System.IO.Directory]::Move($dstRoot, $srcDir) } catch { }
   try { [System.IO.Directory]::Move($bak, $dstRoot) } catch { }
   Start-Sleep -Seconds 2
 }
@@ -418,11 +429,9 @@ if ($ok) {
 } else {
   Say 'zip kept'
 }
-Remove-Item -LiteralPath '%s' -Recurse -Force -ErrorAction SilentlyContinue
 %s
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
-""" % (q(log), pid, pid, pid, q(tmp), q(zip_path), q(tmp), q(zip_path),
-       q(target), q(src), q(zip_path), q(tmp), launch_line)
+""" % (q(log), pid, pid, pid, q(target), q(src), size, size, q(zip_path), launch_line)
     with open(script, "w", encoding="utf-8", newline="\n") as f:
         f.write("\ufeff" + body)
     subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",

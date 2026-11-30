@@ -1119,6 +1119,10 @@ def main(start_hidden=False):
     START_HIDDEN = bool(start_hidden)
     _dpi_aware()
     paths.ensure_dirs()
+    try:
+        updater.cleanup_old_versions()
+    except Exception:
+        pass
     root = tk.Tk()
     root.withdraw()
     try:
