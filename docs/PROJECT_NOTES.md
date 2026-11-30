@@ -469,3 +469,21 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 副产品：更新速率从"逐文件 1~2 分钟"变成"整目录拷贝 + 两次改名"，实际一两秒。
 
 同时保留 1.1.4 加的冷却机制：`note_apply()` 写 `last_apply.txt`，同一版本号 + 30 分钟内不再自动重试，只在黄条提示手动重试。
+
+## 23. 1.1.8 最终替换方案（Windows，实测通过）
+
+- 结论：Python 解压、Python 预拷贝、PowerShell 只收尾。
+  - Python 端 zipfile.extractall 解到安装目录同级的 .目录名.new；copy_tree_now() 在进程还活着时就把大小不同的文件覆盖掉（跳过 Xiyu.exe），失败的相对路径记进 pending.txt。
+  - ps1 只做：等自己 pid（20s 强杀）→ 等所有 Xiyu 退出（15s 强杀）→ 按 pending 逐条 Copy-Item（3 轮）→ 比对 Xiyu.exe 字节数 → 一致才删包/删暂存/重启。
+  - 实测日志：attempt 1: copied=1 errors=0 / update verified / copy verified / zip removed。
+- 防死循环：note_apply() 写 %TEMP%\XiyuUpdate\last_apply.txt，同版本 30 分钟内不再自动重试，只把黄条改成「重试一次」。
+- 已被证明走不通的路（勿重复）：整目录 Move 对调、robocopy 铺目录、无控制台进程里 Expand-Archive 解中文名 zip、批量 Copy-Item -Recurse。
+
+## 24. 1.1.9 全平台自动更新
+
+- updater.pick_asset 按 sys.platform 分流：Windows 挑 windows-<abi>.zip，Linux 挑 linux-<abi>.tar.gz，macOS 挑 macos-<abi>.dmg。
+- Linux / macOS：apply_update_posix()。Linux 用 tarfile 解到 .目录名.new，Python 先换文件，sh 脚本等 pid 退出后补写本体、chmod +x、nohup 重启；macOS 不走解压，脚本用 hdiutil attach 挂 dmg 再 ditto 覆盖整个 Xiyu.app，最后 open -a。
+- Android：新增 UpdateHelper.java，查 /releases/latest → 按 Build.SUPPORTED_ABIS 选 apk → 镜像下载到应用私有目录 → FileProvider + ACTION_VIEW 拉起系统安装器（需 REQUEST_INSTALL_PACKAGES，未授权时先跳「安装未知应用」设置页）。
+- iOS：新增 UpdateChecker.swift，启动时查版本、弹窗提示并打开发布页。iOS 不能自己装自己（未签名 IPA 只能靠 AltStore / Sideloadly 覆盖安装），这是平台限制，不是没做。
+- 设置页「更新与启动」：新增 notify_update（有新版本时提醒我），update_policy == off 时 _sync_update_state() 把自动检查 / 提醒 / 静默更新一起置灰禁用。
+- 坑：批量改 yml/gradle 用 -replace + Set-Content -NoNewline；写 Swift 文件别用带转义的批量替换，直接整文件覆盖。

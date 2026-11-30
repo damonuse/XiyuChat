@@ -12,6 +12,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.request
@@ -123,33 +124,62 @@ def should_update(info, current, policy="all"):
     return True
 
 
+def _arch():
+    a = platform.machine().lower()
+    if a in ("arm64", "aarch64"):
+        return "arm64"
+    if a in ("i386", "i686", "x86"):
+        return "x86"
+    return "x64"
+
+
 def pick_asset(info, kind="update"):
-    """update → 绿色包 zip；installer → 安装向导 exe。"""
-    names = [a["name"] for a in info.get("assets") or []]
-    arch = platform.machine().lower()
-    if arch in ("arm64", "aarch64"):
-        abi = "arm64"
-    elif sys.maxsize <= 2 ** 32:
-        abi = "x86"
-    else:
-        abi = "x64"
-    key = "windows-%s" % abi
-    for a in info.get("assets") or []:
-        n = a["name"].lower()
-        if kind == "installer" and n.endswith(".exe") and "setup" in n and abi in n:
-            return a
-    for a in info.get("assets") or []:
-        n = a["name"].lower()
-        if n.endswith(".zip") and key in n:
-            return a
-    for a in info.get("assets") or []:
-        n = a["name"].lower()
-        if n.endswith(".zip") and "windows" in n:
-            return a
-    if kind == "installer":
-        for a in info.get("assets") or []:
-            if a["name"].lower().endswith(".exe"):
+    """按当前系统挑更新包：
+
+    Windows → 绿色包 zip（installer 档挑 Setup exe）
+    Linux   → linux-x64 / linux-arm64 的 tar.gz
+    macOS   → macos-arm64 / macos-x64 的 dmg
+    """
+    assets = info.get("assets") or []
+    arch = _arch()
+    if sys.platform == "win32":
+        for a in assets:
+            n = a["name"].lower()
+            if kind == "installer" and n.endswith(".exe") and "setup" in n and arch in n:
                 return a
+        for a in assets:
+            n = a["name"].lower()
+            if n.endswith(".zip") and "windows-%s" % arch in n:
+                return a
+        for a in assets:
+            n = a["name"].lower()
+            if n.endswith(".zip") and "windows" in n:
+                return a
+        if kind == "installer":
+            for a in assets:
+                if a["name"].lower().endswith(".exe"):
+                    return a
+        return None
+    if sys.platform.startswith("linux"):
+        for a in assets:
+            n = a["name"].lower()
+            if n.endswith(".tar.gz") and ("linux-%s" % arch) in n:
+                return a
+        for a in assets:
+            n = a["name"].lower()
+            if n.endswith(".tar.gz") and "linux" in n:
+                return a
+        return None
+    if sys.platform == "darwin":
+        for a in assets:
+            n = a["name"].lower()
+            if n.endswith(".dmg") and ("macos-%s" % arch) in n:
+                return a
+        for a in assets:
+            n = a["name"].lower()
+            if n.endswith(".dmg"):
+                return a
+        return None
     return None
 
 
@@ -367,12 +397,140 @@ def cleanup_old_versions(target=None):
         pass
 
 
+def _sh_quote(s):
+    return "'" + str(s).replace("'", "'\\''") + "'"
+
+
+def apply_update_posix(archive_path, target=None, launch=True, pid=None, launch_args=None):
+    """Linux / macOS 上的自动替换，思路和 Windows 一样：
+
+    程序还活着的时候先把除本体可执行文件以外的内容换掉，退出后由一个 shell 脚本
+    等进程结束、补写剩下的文件（Linux 就一个 onefile 的 Xiyu，macOS 是整个 .app），
+    校验字节数一致后删包、重启。全程写日志到 $TMPDIR/XiyuUpdate/apply_update.log。
+    """
+    target = os.path.abspath(target or install_dir())
+    pid = pid or os.getpid()
+    base = os.path.join(tempfile.gettempdir(), "XiyuUpdate")
+    os.makedirs(base, exist_ok=True)
+    log = os.path.join(base, "apply_update.log")
+    script = os.path.join(base, "apply_update.sh")
+    pending = os.path.join(base, "pending.txt")
+    exe = exe_path() or os.path.join(target, "Xiyu")
+    exe_name = os.path.basename(exe)
+    is_mac = sys.platform == "darwin" or archive_path.lower().endswith(".dmg")
+
+    if is_mac:
+        # .app 的 Contents/MacOS → 回到 .app 根
+        app_root = os.path.abspath(os.path.join(target, "..", ".."))
+        src_dir = app_root
+        expected = 0
+        rels = []
+        expected_rel = "Contents/MacOS/" + exe_name
+        try:
+            expected = os.path.getsize(os.path.join(app_root, expected_rel))
+        except Exception:
+            expected = 0
+        stage = ""
+    else:
+        stage = os.path.join(os.path.dirname(target), "." + os.path.basename(target) + ".new")
+        if os.path.isdir(stage):
+            shutil.rmtree(stage, ignore_errors=True)
+        with tarfile.open(archive_path) as t:
+            t.extractall(stage)
+        entries = [n for n in os.listdir(stage) if not n.startswith(".")]
+        src_dir = os.path.join(stage, entries[0]) if len(entries) == 1 and \
+            os.path.isdir(os.path.join(stage, entries[0])) else stage
+        failed = copy_tree_now(src_dir, target, skip=(exe_name,))
+        rels = [exe_name] + [r for r in failed if r != exe_name]
+        try:
+            expected = os.path.getsize(os.path.join(src_dir, exe_name))
+        except Exception:
+            expected = 0
+
+    with open(pending, "w", encoding="utf-8") as f:
+        f.write("\n".join(rels))
+
+    launch_line = ""
+    if launch:
+        args = " " + launch_args.strip() if launch_args else ""
+        if is_mac:
+            launch_line = 'open -a %s' % _sh_quote(app_root)
+        else:
+            launch_line = 'nohup %s%s >> "$LOG" 2>&1 &' % (_sh_quote(os.path.join(target, exe_name)), args)
+
+    body = """#!/bin/sh
+LOG=%s
+PENDING=%s
+DST=%s
+SRC=%s
+EXE=%s
+EXPECTED=%s
+PID=%s
+say() { echo "[$(date +%%H:%%M:%%S)] $*" >> "$LOG"; }
+say "start, waiting for pid $PID"
+i=0
+while kill -0 "$PID" 2>/dev/null; do
+  sleep 1
+  i=$((i+1))
+  if [ "$i" -gt 20 ]; then say "pid still alive, kill -9"; kill -9 "$PID" 2>/dev/null; break; fi
+done
+# 别的实例也一起清掉，否则文件还是被锁着
+OTHER=$(pgrep -f "$DST" | grep -v "$PID")
+if [ -n "$OTHER" ]; then say "stopping other instances: $OTHER"; kill $OTHER 2>/dev/null; sleep 2; fi
+OK=0
+n=1
+while [ "$n" -le 3 ]; do
+  copied=0
+  errs=0
+  if [ -f "$PENDING" ]; then
+    while IFS= read -r rel; do
+      [ -z "$rel" ] && continue
+      s="$SRC/$rel"; t="$DST/$rel"
+      [ -f "$s" ] || continue
+      mkdir -p "$(dirname "$t")"
+      cp -f "$s" "$t" && copied=$((copied+1)) || { errs=$((errs+1)); say "copy error: $rel"; }
+    done < "$PENDING"
+  fi
+  say "attempt $n: copied=$copied errors=$errs"
+  size=$(wc -c < "$DST/$EXE" 2>/dev/null | tr -d ' ')
+  if [ -n "$size" ] && [ "$size" = "$EXPECTED" ] && [ "$errs" = 0 ]; then OK=1; say "update verified"; break; fi
+  n=$((n+1))
+  sleep 2
+done
+if [ "$OK" = "1" ]; then
+  chmod +x "$DST/$EXE" 2>/dev/null
+  rm -f %s
+  [ -n "%s" ] && rm -rf %s
+  say "restarting"
+  %s
+else
+  say "UPDATE FAILED, archive kept"
+fi
+rm -f "$0"
+""" % (_sh_quote(log), _sh_quote(pending), _sh_quote(target), _sh_quote(src_dir),
+       _sh_quote(exe_name), expected, pid,
+       _sh_quote(archive_path), stage, _sh_quote(stage), launch_line)
+    with open(script, "w", encoding="utf-8", newline="\n") as f:
+        f.write(body)
+    try:
+        os.chmod(script, 0o755)
+    except Exception:
+        pass
+    subprocess.Popen(["/bin/sh", script], cwd=base,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    return script
+
+
 def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None):
     """等当前进程退出后把新目录换进去，再重新启动。返回脚本路径。
 
     做法是"先解压到同级隐藏目录，再两次目录改名对调"，全程不碰单个文件：
     原地覆盖一定会撞上被占用（杀软在扫、残留句柄），换目录只动目录项，几乎不会失败。
     """
+    if sys.platform != "win32":
+        return apply_update_posix(zip_path, target=target, launch=launch,
+                                  pid=pid, launch_args=launch_args)
     target = target or install_dir()
     exe = exe_path() or os.path.join(target, "Xiyu.exe")
     pid = pid or os.getpid()

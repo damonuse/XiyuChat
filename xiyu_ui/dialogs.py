@@ -324,27 +324,43 @@ class SettingsWindow(tk.Toplevel):
         self.lbl_upd.pack(side="left")
 
         self.v_auto_update = tk.BooleanVar(value=bool(self.cfg.get("auto_update", True)))
-        tk.Checkbutton(p6, text="启动时自动检查更新（走国内加速镜像，不需要梯子）",
-                       variable=self.v_auto_update, bg=C_CARD, fg=C_TEXT,
-                       activebackground=C_CARD, font=font(10), anchor="w",
-                       selectcolor="#FFFFFF").pack(fill="x", pady=(12, 0))
+        self.cb_auto = tk.Checkbutton(p6, text="启动时自动检查更新（走国内加速镜像，不需要梯子）",
+                                      variable=self.v_auto_update, bg=C_CARD, fg=C_TEXT,
+                                      activebackground=C_CARD, font=font(10), anchor="w",
+                                      selectcolor="#FFFFFF")
+        self.cb_auto.pack(fill="x", pady=(12, 0))
 
         tk.Label(p6, text="更新策略", bg=C_CARD, fg=C_TEXT, font=font(10, bold=True),
                  anchor="w").pack(fill="x", pady=(10, 2))
         self.v_policy = tk.StringVar(value=str(self.cfg.get("update_policy", "all")))
+        self.rb_policy = []
         for val, txt in (("all", "任何新版本都提醒更新"),
                          ("major", "只在大版本或严重 bug 修复时提醒"),
                          ("off", "完全不检查、不更新")):
-            tk.Radiobutton(p6, text=txt, value=val, variable=self.v_policy,
-                           bg=C_CARD, fg=C_TEXT, activebackground=C_CARD,
-                           font=font(10), anchor="w", selectcolor="#FFFFFF",
-                           highlightthickness=0).pack(fill="x", pady=1)
+            rb = tk.Radiobutton(p6, text=txt, value=val, variable=self.v_policy,
+                                bg=C_CARD, fg=C_TEXT, activebackground=C_CARD,
+                                font=font(10), anchor="w", selectcolor="#FFFFFF",
+                                highlightthickness=0,
+                                command=self._sync_update_state)
+            rb.pack(fill="x", pady=1)
+            self.rb_policy.append(rb)
+
+        # 有新版本时要不要弹出提醒 / 发托盘通知
+        self.v_notify = tk.BooleanVar(value=bool(self.cfg.get("notify_update", True)))
+        self.cb_notify = tk.Checkbutton(
+            p6, text="有新版本时提醒我（含重大版本；关掉就只在设置页里看到版本号变化）",
+            variable=self.v_notify, bg=C_CARD, fg=C_TEXT,
+            activebackground=C_CARD, font=font(10), anchor="w",
+            selectcolor="#FFFFFF")
+        self.cb_notify.pack(fill="x", pady=(8, 0))
 
         self.v_silent = tk.BooleanVar(value=bool(self.cfg.get("silent_update", True)))
-        tk.Checkbutton(p6, text="静默更新：开机自启时后台直接下好并自动替换，下次打开就是新版",
-                       variable=self.v_silent, bg=C_CARD, fg=C_TEXT,
-                       activebackground=C_CARD, font=font(10), anchor="w",
-                       selectcolor="#FFFFFF").pack(fill="x", pady=(8, 0))
+        self.cb_silent = tk.Checkbutton(
+            p6, text="静默更新：开机自启时后台直接下好并自动替换，下次打开就是新版",
+            variable=self.v_silent, bg=C_CARD, fg=C_TEXT,
+            activebackground=C_CARD, font=font(10), anchor="w",
+            selectcolor="#FFFFFF")
+        self.cb_silent.pack(fill="x", pady=(4, 0))
 
         self.v_autostart = tk.BooleanVar(value=bool(self.cfg.get("autostart", False)))
         tk.Checkbutton(p6, text="开机自动启动（启动后直接待在托盘里，不弹窗口）",
@@ -357,6 +373,8 @@ class SettingsWindow(tk.Toplevel):
                        variable=self.v_close_tray, bg=C_CARD, fg=C_TEXT,
                        activebackground=C_CARD, font=font(10), anchor="w",
                        selectcolor="#FFFFFF").pack(fill="x", pady=(4, 0))
+
+        self._sync_update_state()
 
         tk.Frame(p6, bg=C_CARD, height=6).pack()
         flat_button(p6, "打开托盘图标所在的程序目录", self._open_install_dir,
@@ -373,6 +391,16 @@ class SettingsWindow(tk.Toplevel):
             flat_button(foot, "取消", self._close, kind="plain").pack(side="right", padx=(8, 0))
         flat_button(foot, "开始使用" if self.first_run else "保存",
                     self._save, kind="primary").pack(side="right")
+
+    def _sync_update_state(self):
+        """更新策略选「完全不检查」时，下面的自动检查 / 提醒 / 静默更新一起变灰、不可点。"""
+        try:
+            off = self.v_policy.get() == "off"
+            state = "disabled" if off else "normal"
+            for w in (self.cb_auto, self.cb_notify, self.cb_silent):
+                w.configure(state=state, fg=(C_TEXT_SUB if off else C_TEXT))
+        except Exception:
+            pass
 
     def _center(self):
         self.update_idletasks()
@@ -563,6 +591,7 @@ class SettingsWindow(tk.Toplevel):
             "auto_update": bool(getattr(self, "v_auto_update", tk.BooleanVar(value=True)).get()),
             "update_policy": getattr(self, "v_policy", tk.StringVar(value="all")).get(),
             "silent_update": bool(getattr(self, "v_silent", tk.BooleanVar(value=True)).get()),
+            "notify_update": bool(getattr(self, "v_notify", tk.BooleanVar(value=True)).get()),
             "autostart": bool(getattr(self, "v_autostart", tk.BooleanVar(value=False)).get()),
             "close_to_tray": bool(getattr(self, "v_close_tray", tk.BooleanVar(value=True)).get()),
             "onboarded": True,

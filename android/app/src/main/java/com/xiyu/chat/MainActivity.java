@@ -109,6 +109,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("xiyu", MODE_PRIVATE);
         if (TERMS_VERSION.equals(prefs.getString("terms_version", ""))) {
             enterApp();
+            UpdateHelper.check(this);
         } else {
             showTermsPage();
         }

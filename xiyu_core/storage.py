@@ -24,6 +24,7 @@ DEFAULT_CONFIG = {
     "auto_update": True,
     "update_policy": "all",
     "silent_update": True,
+    "notify_update": True,
     "autostart": False,
 }
 

@@ -1004,26 +1004,20 @@ class App:
             self.upd_bar.pack(fill="x")
         if silent:
             self._update_now(quiet=True)
-        elif sys.platform == "win32" and self.cfg.get("auto_update", True) \
+        elif self.cfg.get("auto_update", True) \
                 and self.cfg.get("update_policy", "all") != "off":
-            # 发现了就直接在后台下，不用等人去点提示条
+            # 发现了就直接在后台下，不用等人去点提示条（Windows / Linux / macOS 都自己换）
             self._update_now(quiet=True)
-        elif not manual and self.tray:
+        elif not manual and self.tray and self.cfg.get("notify_update", True):
             self.tray.notify("戏语有新版本", "%s 可以更新了，点主界面上的提示条。" % info["version"])
 
     def _update_now(self, quiet=False):
         if not self.update_info or self._updating:
             return
-        if sys.platform != "win32":
-            # 自动替换只在 Windows 做了（PowerShell + 注册表）；别的系统直接去发布页下对应包
-            self.upd_label.configure(
-                text="发现新版本 %s，点这里打开发布页下载对应平台的包" % self.update_info["version"])
-            updater.open_release_page()
-            return
         asset = updater.pick_asset(self.update_info, "update")
         if not asset:
             if not quiet:
-                messagebox.showwarning("更新", "这个版本没有找到 Windows 安装包，先打开发布页手动下载。",
+                messagebox.showwarning("更新", "这个版本没有找到当前系统的安装包，先打开发布页手动下载。",
                                        parent=self.root)
             updater.open_release_page()
             return
