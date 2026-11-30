@@ -320,6 +320,35 @@ def extract_to_stage(zip_path, target=None):
     return stage, src, size
 
 
+def copy_tree_now(src, target, skip=("Xiyu.exe",)):
+    """在程序自己还开着的时候，先把能换的文件都换掉（Xiyu.exe 除外，它被自己锁着）。
+
+    Python 的 shutil 走 Unicode API，也不会因为一个文件失败就放弃整批；
+    换不动的（比如正在用的 dll）记下来交给退出后的脚本再试一次。
+    """
+    failed = []
+    for dirpath, _dirs, files in os.walk(src):
+        for name in files:
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, src)
+            if rel in skip:
+                continue
+            dst = os.path.join(target, rel)
+            try:
+                if os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(full):
+                    continue
+            except Exception:
+                pass
+            d = os.path.dirname(dst)
+            try:
+                if d and not os.path.isdir(d):
+                    os.makedirs(d)
+                shutil.copy2(full, dst)
+            except Exception:
+                failed.append(rel)
+    return failed
+
+
 def cleanup_old_versions(target=None):
     """清掉上次更新留下的备份目录（.XiyuChat.old_*/旧的 .new）。"""
     try:
@@ -349,11 +378,16 @@ def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None)
     pid = pid or os.getpid()
     parent, leaf, stage, _bak = _layout(target)
     stage, src, size = extract_to_stage(zip_path, target)
+    failed = copy_tree_now(src, target)
     base = os.path.join(tempfile.gettempdir(), "XiyuUpdate")
     os.makedirs(base, exist_ok=True)
     tmp = os.path.join(base, "unpack_%d" % int(time.time()))
     script = os.path.join(base, "apply_update.ps1")
     log = os.path.join(base, "apply_update.log")
+    pending = os.path.join(base, "pending.txt")
+    rels = ["Xiyu.exe"] + [r for r in failed if r != "Xiyu.exe"]
+    with open(pending, "w", encoding="utf-8") as f:
+        f.write("\n".join(rels))
 
     def q(s):
         return s.replace("'", "''")
@@ -388,39 +422,33 @@ while ($true) {
 Start-Sleep -Seconds 1
 $dstRoot = '%s'
 $srcDir = '%s'
-$parent = Split-Path -Parent $dstRoot
-$leaf = Split-Path -Leaf $dstRoot
+$pendingFile = '%s'
+$expected = %d
 $ok = $false
+# 大部分文件在程序还开着的时候就已经换好了（Python 那边做，见 copy_tree_now）。
+# 这里只负责收尾：等所有实例退出，把剩下这几个文件（主要是 Xiyu.exe）写进去。
 for ($i = 1; $i -le 3; $i++) {
-  $bak = Join-Path $parent ('.' + $leaf + '.old_' + (Get-Date -Format 'HHmmss'))
-  $movedOld = $false
-  try {
-    [System.IO.Directory]::Move($dstRoot, $bak)
-    $movedOld = $true
-    [System.IO.Directory]::Move($srcDir, $dstRoot)
-  } catch {
-    Say ('swap failed: ' + $_)
-    if ($movedOld) {
-      try { [System.IO.Directory]::Move($bak, $dstRoot) } catch { }
-      Say 'rolled back to old directory'
+  $errs = 0
+  $copied = 0
+  $rels = @(Get-Content -LiteralPath $pendingFile -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -ne '' })
+  foreach ($rel in $rels) {
+    $s = Join-Path $srcDir $rel
+    $t = Join-Path $dstRoot $rel
+    if (-not (Test-Path -LiteralPath $s)) { continue }
+    $tdir = Split-Path -Parent $t
+    if (-not (Test-Path -LiteralPath $tdir)) { New-Item -ItemType Directory -Force -Path $tdir | Out-Null }
+    try {
+      Copy-Item -LiteralPath $s -Destination $t -Force -ErrorAction Stop
+      $copied++
+    } catch {
+      $errs++
+      if ($errs -le 5) { Say ('copy error: ' + $rel + ' -> ' + $_) }
     }
-    Start-Sleep -Seconds 3
-    continue
   }
+  Say ('attempt ' + $i + ': copied=' + $copied + ' errors=' + $errs)
   $dstLen = (Get-Item -LiteralPath (Join-Path $dstRoot 'Xiyu.exe') -ErrorAction SilentlyContinue).Length
-  Say ('attempt ' + $i + ': expected %d / got ' + $dstLen)
-  if ($dstLen -eq %d) {
-    $ok = $true
-    Say 'swap done'
-    Remove-Item -LiteralPath (Join-Path $parent ('.' + $leaf + '.new')) -Recurse -Force -ErrorAction SilentlyContinue
-    Get-ChildItem -LiteralPath $parent -Directory -Filter ('.' + $leaf + '.old_*') -ErrorAction SilentlyContinue |
-      Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-    break
-  }
-  Say 'size mismatch, rolling back'
-  try { [System.IO.Directory]::Move($dstRoot, $srcDir) } catch { }
-  try { [System.IO.Directory]::Move($bak, $dstRoot) } catch { }
-  Start-Sleep -Seconds 2
+  if ($dstLen -eq $expected -and $errs -eq 0) { $ok = $true; Say 'update verified'; break }
+  Start-Sleep -Seconds 3
 }
 if ($ok) { Say 'copy verified' } else { Say 'COPY FAILED, keeping zip for next try' }
 if ($ok) {
@@ -431,7 +459,7 @@ if ($ok) {
 }
 %s
 Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
-""" % (q(log), pid, pid, pid, q(target), q(src), size, size, q(zip_path), launch_line)
+""" % (q(log), pid, pid, pid, q(target), q(src), q(pending), size, q(zip_path), launch_line)
     with open(script, "w", encoding="utf-8", newline="\n") as f:
         f.write("\ufeff" + body)
     subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
