@@ -60,25 +60,25 @@
 
 ## 下载
 
-到 [Releases](../../releases) 按系统选一个，全部是同一版本 `1.1.10`：
+到 [Releases](../../releases) 按系统选一个，全部是同一版本 `1.1.11`：
 
 | 平台 | 文件 | 说明 |
 | --- | --- | --- |
 | Windows 64 位 | `XiyuSetup.exe` | 安装向导，可选安装位置与数据目录 |
 | Windows 32 位 | `XiyuSetup-x86.exe` | 同上，32 位系统用 |
-| Windows 64 位便携 | `Xiyu-1.1.10-windows-x64.zip` | 解压即用 |
-| Windows 32 位便携 | `Xiyu-1.1.10-windows-x86.zip` | 解压即用 |
-| Windows ARM64 | `Xiyu-1.1.10-windows-arm64.zip` | 解压即用，骁龙本 / ARM 版 Windows |
-| Linux x64 | `Xiyu-1.1.10-linux-x64.tar.gz` | 解压后 `./Xiyu`，需系统有 `libtk8.6` |
-| Linux ARM64 | `Xiyu-1.1.10-linux-arm64.tar.gz` | 64 位 ARM 架构的 Linux 发行版，同上 |
-| macOS Apple Silicon | `Xiyu-1.1.10-macos-arm64.dmg` | 打开镜像，把 `Xiyu.app` 拖进「应用程序」 |
-| macOS Intel | `Xiyu-1.1.10-macos-x64.dmg` | 同上 |
-| Android（64 位 ARM） | `Xiyu-1.1.10-android-arm64-v8a.apk` | 现在绝大多数手机，首选 |
-| Android（32 位 ARM） | `Xiyu-1.1.10-android-armeabi-v7a.apk` | 较老的 32 位安卓设备 |
-| Android（x86_64） | `Xiyu-1.1.10-android-x86_64.apk` | 模拟器 / x86 平板 |
-| Android（x86 / 32 位） | `Xiyu-1.1.10-android-x86.apk` | 同上，32 位 x86 环境 |
-| Android（通用） | `Xiyu-1.1.10-android-universal.apk` | 不确定架构时用这个，一个包兼容全部 |
-| iOS | `Xiyu-1.1.10-ios-unsigned.ipa` | **未签名**，需用 Sideloadly / AltStore / 自签工具配合自己的证书安装 |
+| Windows 64 位便携 | `Xiyu-1.1.11-windows-x64.zip` | 解压即用 |
+| Windows 32 位便携 | `Xiyu-1.1.11-windows-x86.zip` | 解压即用 |
+| Windows ARM64 | `Xiyu-1.1.11-windows-arm64.zip` | 解压即用，骁龙本 / ARM 版 Windows |
+| Linux x64 | `Xiyu-1.1.11-linux-x64.tar.gz` | 解压后 `./Xiyu`，需系统有 `libtk8.6` |
+| Linux ARM64 | `Xiyu-1.1.11-linux-arm64.tar.gz` | 64 位 ARM 架构的 Linux 发行版，同上 |
+| macOS Apple Silicon | `Xiyu-1.1.11-macos-arm64.dmg` | 打开镜像，把 `Xiyu.app` 拖进「应用程序」 |
+| macOS Intel | `Xiyu-1.1.11-macos-x64.dmg` | 同上 |
+| Android（64 位 ARM） | `Xiyu-1.1.11-android-arm64-v8a.apk` | 现在绝大多数手机，首选 |
+| Android（32 位 ARM） | `Xiyu-1.1.11-android-armeabi-v7a.apk` | 较老的 32 位安卓设备 |
+| Android（x86_64） | `Xiyu-1.1.11-android-x86_64.apk` | 模拟器 / x86 平板 |
+| Android（x86 / 32 位） | `Xiyu-1.1.11-android-x86.apk` | 同上，32 位 x86 环境 |
+| Android（通用） | `Xiyu-1.1.11-android-universal.apk` | 不确定架构时用这个，一个包兼容全部 |
+| iOS | `Xiyu-1.1.11-ios-unsigned.ipa` | **未签名**，需用 Sideloadly / AltStore / 自签工具配合自己的证书安装 |
 
 装好之后各平台都能自己更新：Windows / Linux / macOS 检查到新版本会后台下载并替换本体再自动重启；Android 下载完交给系统安装器，点一下就装；iOS 受苹果限制不能自己装自己，发现新版本会提示并打开发布页，用原来的签名工具覆盖安装即可，聊天记录不会丢。
 
@@ -158,7 +158,7 @@ Linux / macOS（便携版 / 镜像）：
 pyinstaller --noconfirm --clean --onefile --windowed --name Xiyu main.py
 
 # macOS 生成 dmg
-hdiutil create -volname "Xiyu 1.1.10" -srcfolder pkg -ov -format UDZO Xiyu-1.1.10-macos-arm64.dmg
+hdiutil create -volname "Xiyu 1.1.11" -srcfolder pkg -ov -format UDZO Xiyu-1.1.11-macos-arm64.dmg
 ```
 
 各平台安装包由 GitHub Actions 构建，配置见 `.github/workflows/build.yml`（9 个 job：Windows x64 / x86 / ARM64、Linux x64 / ARM64、macOS arm64 / Intel、Android、iOS；Android 一个 job 出 5 个 ABI 包）。

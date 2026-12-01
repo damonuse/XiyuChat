@@ -1298,6 +1298,31 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
+    private static final java.util.regex.Pattern BRACKET =
+            java.util.regex.Pattern.compile("【([^【】]*)】|〖([^〖〗]*)〗|［([^［］]*)］|\\[([^\\[\\]]*)\\]");
+
+    /** 用户用中括号写下的设定 → 拼一段"必须接受"的说明；没有就返回空串。 */
+    private String bracketFacts(String text) {
+        if (text == null || text.isEmpty()) return "";
+        java.util.regex.Matcher m = BRACKET.matcher(text);
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        while (m.find() && n < 8) {
+            String inner = "";
+            for (int g = 1; g <= 4; g++) {
+                if (m.group(g) != null) { inner = m.group(g).trim(); break; }
+            }
+            if (inner.isEmpty()) continue;
+            sb.append("- ").append(inner.replace("\n", " ")).append("\n");
+            n++;
+        }
+        if (sb.length() == 0) return "";
+        return "【用户设定·既定事实（必须接受）】\n下面这些是用户通过括号直接设定的既定事实，已经成立：\n"
+                + sb
+                + "处理方式：把它们当作真实发生过的信息继续往下演，禁止质疑、否认、反问真假、要求解释，"
+                + "也禁止说“你确定吗”“这不可能”之类的话。可以有自己的情绪，但台词里不能否定这些事实。";
+    }
+
     private JSONArray buildMessages(JSONObject c) throws Exception {
         boolean group = "group".equals(curSession.optString("type"));
         String myName = c.optString("name");
@@ -1315,7 +1340,9 @@ public class MainActivity extends Activity {
             JSONObject o = new JSONObject();
             if ("user".equals(role)) {
                 o.put("role", "user");
-                o.put("content", group ? "用户：" + content : content);
+                String note = bracketFacts(content);
+                String base = group ? "用户：" + content : content;
+                o.put("content", note.isEmpty() ? base : base + "\n\n" + note);
             } else if ("character".equals(role)) {
                 String sp = m.optString("speaker", myName);
                 // 别人的台词走 user 侧：塞进 assistant 会被模型当成自己刚说过的话
@@ -1342,7 +1369,12 @@ public class MainActivity extends Activity {
             String who = lastOther.isEmpty() ? "" : "刚才最后说话的是「" + lastOther + "」，";
             String hint = "【" + who + "现在轮到你（" + myName + "）回应刚才的对话。只写你自己的一条回复："
                     + "台词用正文，动作/神态/心理/场景一律用（）包住。不要写其他角色的台词，不要写用户的话。】";
-            tip.put("content", tail.isEmpty() ? hint : tail + "\n\n" + hint);
+            String note = bracketFacts(tail);
+            StringBuilder sb = new StringBuilder();
+            if (!tail.isEmpty()) sb.append(tail).append("\n\n");
+            if (!note.isEmpty()) sb.append(note).append("\n\n");
+            sb.append(hint);
+            tip.put("content", sb.toString());
             out.put(tip);
         }
         return out;

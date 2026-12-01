@@ -1,4 +1,5 @@
 """提示词构建：把角色设定、世界背景、历史消息组装成 chat 消息数组。"""
+import re
 import time
 
 FORMAT_RULE = (
@@ -20,6 +21,35 @@ def _clip(text, n=80):
 def _clean_memory(text):
     lines = [l for l in (text or "").splitlines() if not l.strip().startswith("#")]
     return "\n".join(lines).strip()
+
+
+# 用户用中括号给出的设定，一律视为既定事实：角色可以惊讶、可以不愿意，但必须承认它成立。
+_BRACKETS = re.compile(r"【([^【】]*)】|〖([^〖〗]*)〗|［([^［］]*)］|\[([^\[\]]*)\]")
+
+
+def extract_bracketed(text):
+    """取出用户输入里所有中括号/方括号包住的内容，按出现顺序返回。"""
+    found = []
+    for m in _BRACKETS.finditer(text or ""):
+        inner = next((g for g in m.groups() if g is not None), "")
+        inner = inner.strip()
+        if inner:
+            found.append(inner)
+    return found
+
+
+def trusted_facts_note(user_text):
+    """用户打过括号的设定 → 拼成一段必须无条件接受的说明；没有就返回空串。"""
+    facts = extract_bracketed(user_text)
+    if not facts:
+        return ""
+    lines = ["- " + f.replace("\n", " ") for f in facts[:8]]
+    return ("【用户设定·既定事实（必须接受）】\n"
+            "下面这些是用户通过括号直接设定的既定事实，已经成立，不需要论证：\n"
+            + "\n".join(lines) +
+            "\n处理方式：把它们当作真实发生过、已经有效的信息，继续往下演。"
+            "禁止质疑、否认、反问真假、要求解释，也禁止说“你确定吗”“这不可能”之类的话。"
+            "你可以有自己的情绪和态度（震惊、不情愿、冷笑），但台词里不能否定这些事实。")
 
 
 def build_system(character, config, others=None, is_group=False, memory_text="", scene=""):
@@ -110,15 +140,19 @@ def build_messages(session, character, history, user_text, config, all_chars, me
         else:
             messages.append({"role": "assistant", "content": content})
 
+    note = trusted_facts_note(user_text)
     if is_group:
         tail = (user_text or "").strip()
         who = ("刚才最后说话的是「%s」，" % last_other) if last_other else ""
         tip = ("【%s现在轮到你（%s）回应刚才的对话。只写你自己的一条回复：台词用正文，"
                "动作/神态/心理/场景一律用（）包住。不要写其他角色的台词，不要写用户的话。】"
                % (who, own_name))
-        content = (tail + "\n\n" + tip) if tail else tip
+        chunks = [c for c in (tail, note, tip) if c]
+        content = "\n\n".join(chunks)
     else:
         content = user_text or "（继续）"
+        if note:
+            content = content + "\n\n" + note
     messages.append({"role": "user", "content": content})
     return messages
 

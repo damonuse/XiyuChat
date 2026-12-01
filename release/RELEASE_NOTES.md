@@ -1,4 +1,11 @@
-## 戏语 1.1.10
+## 戏语 1.1.11
+
+本次更新：中括号设定、撤回，还有一个更省事的输入框。
+
+- 中括号设定：说话时用【】或[]把内容括起来，那一段就是"用户直接设定的既定事实"，角色必须接受、不能质疑，也不会再说"你确定吗""这不可能"。没括号的部分照旧是正常对话，角色可以不信、可以反驳。
+- 撤回：输入框左边新加了「＋」按钮，点开的第一项就是「撤回上一条」，会把自己最后发的那句连同它引出的角色回复一起删掉，原话自动放回输入框，改完直接再发。同一菜单里还有撤销刚才的输入、清空输入框。
+- 提示栏补了快捷键说明，Ctrl+Z 可以直接撤销输入。
+- Android / iOS 也同步了中括号设定规则，群里同样生效。
 
 本次更新：所有平台都能自己更新了。
 
@@ -70,17 +77,17 @@
 |---|---|---|
 | Windows 64 位 | `XiyuSetup.exe` | 安装向导，可选安装位置与数据目录 |
 | Windows 32 位 | `XiyuSetup-x86.exe` | 32 位系统用 |
-| Windows 便携 | `Xiyu-1.1.10-windows-x64.zip` / `-windows-x86.zip` | 解压运行 `Xiyu.exe` |
-| Windows ARM64 | `Xiyu-1.1.10-windows-arm64.zip` | 骁龙本 / ARM 版 Windows |
-| Linux x64 | `Xiyu-1.1.10-linux-x64.tar.gz` | 需要 `python3-tk` / `libtk8.6`，解压后 `./Xiyu` |
-| Linux ARM64 | `Xiyu-1.1.10-linux-arm64.tar.gz` | 64 位 ARM 的 Linux 发行版 |
-| macOS Apple Silicon | `Xiyu-1.1.10-macos-arm64.dmg` | 拖进「应用程序」；未签名，首次右键→打开 |
-| macOS Intel | `Xiyu-1.1.10-macos-x64.dmg` | 同上 |
-| Android ARM64 | `Xiyu-1.1.10-android-arm64-v8a.apk` | 绝大多数手机 |
-| Android ARM32 | `Xiyu-1.1.10-android-armeabi-v7a.apk` | 老机型 |
-| Android x86_64 / x86 | `Xiyu-1.1.10-android-x86_64.apk` / `-x86.apk` | 模拟器、x86 平板 |
-| Android 通用 | `Xiyu-1.1.10-android-universal.apk` | 不确定架构时用这个 |
-| iOS | `Xiyu-1.1.10-ios-unsigned.ipa` | 未签名，需要用 Sideloadly 或自签工具配上自己的证书安装 |
+| Windows 便携 | `Xiyu-1.1.11-windows-x64.zip` / `-windows-x86.zip` | 解压运行 `Xiyu.exe` |
+| Windows ARM64 | `Xiyu-1.1.11-windows-arm64.zip` | 骁龙本 / ARM 版 Windows |
+| Linux x64 | `Xiyu-1.1.11-linux-x64.tar.gz` | 需要 `python3-tk` / `libtk8.6`，解压后 `./Xiyu` |
+| Linux ARM64 | `Xiyu-1.1.11-linux-arm64.tar.gz` | 64 位 ARM 的 Linux 发行版 |
+| macOS Apple Silicon | `Xiyu-1.1.11-macos-arm64.dmg` | 拖进「应用程序」；未签名，首次右键→打开 |
+| macOS Intel | `Xiyu-1.1.11-macos-x64.dmg` | 同上 |
+| Android ARM64 | `Xiyu-1.1.11-android-arm64-v8a.apk` | 绝大多数手机 |
+| Android ARM32 | `Xiyu-1.1.11-android-armeabi-v7a.apk` | 老机型 |
+| Android x86_64 / x86 | `Xiyu-1.1.11-android-x86_64.apk` / `-x86.apk` | 模拟器、x86 平板 |
+| Android 通用 | `Xiyu-1.1.11-android-universal.apk` | 不确定架构时用这个 |
+| iOS | `Xiyu-1.1.11-ios-unsigned.ipa` | 未签名，需要用 Sideloadly 或自签工具配上自己的证书安装 |
 
 Android 的包装成了多个 ABI，32 位和 64 位都有，拿不准就下 `universal`。iOS 和桌面端共用同一个应用图标。
 
@@ -95,7 +102,7 @@ Android 的包装成了多个 ABI，32 位和 64 位都有，拿不准就下 `un
 - F2 →「更新与启动」页：可打开开机自启（自启后直接待在托盘、不弹窗口），可设静默更新、更新策略（任何版本提醒 / 只在大版本或严重 bug 修复时提醒 / 关闭），也能把关闭行为改回直接退出。
 - 启动后会自动检查新版本，走 gh-proxy、ghfast 这类公开加速镜像，普通网络（不挂梯子）也能查版本、下安装包；发现新版会在标题栏下方出一条提示，点一下后台下载并自动替换、重启。
 - 安装包会记住上次的安装位置（`HKCU\Software\XiyuChat`），更新时默认填上次那个目录，仍然可以手动改；覆盖安装前会先关掉正在运行的旧进程，不会出现文件被占用。
-- 版本号这次升到 1.1.10：之前一直挂在 1.0.0，检查更新永远显示"已是最新"。装了 1.0.0 的机器现在能直接收到这一版。
+- 版本号这次升到 1.1.11：之前一直挂在 1.0.0，检查更新永远显示"已是最新"。装了 1.0.0 的机器现在能直接收到这一版。
 
 ### 关于密钥
 

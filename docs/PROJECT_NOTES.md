@@ -487,3 +487,9 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 - iOS：新增 UpdateChecker.swift，启动时查版本、弹窗提示并打开发布页。iOS 不能自己装自己（未签名 IPA 只能靠 AltStore / Sideloadly 覆盖安装），这是平台限制，不是没做。
 - 设置页「更新与启动」：新增 notify_update（有新版本时提醒我），update_policy == off 时 _sync_update_state() 把自动检查 / 提醒 / 静默更新一起置灰禁用。
 - 坑：批量改 yml/gradle 用 -replace + Set-Content -NoNewline；写 Swift 文件别用带转义的批量替换，直接整文件覆盖。
+
+## 25. 1.1.11 中括号设定与撤回
+
+- 中括号设定：engine.extract_bracketed() 认【】、〖〗、［］、[] 四种括号，trusted_facts_note() 拼一段"既定事实必须接受"的说明，追加到本轮 user 消息末尾（单聊、群聊都追加）。没括号就不追加，角色可以照常怀疑。Android 用 bracketFacts()、iOS 用 bracketFacts(_:)，规则文案三端一致。
+- 撤回：桌面端输入框左侧「＋」按钮（RoundButton）弹出 tk.Menu，第一项 _undo_last()：从当前会话消息里找最后一条 role=user 的记录，连同其后的角色回复一起删掉、save_messages() 重存、chat_view.set_conversation() 重绘，原话塞回输入框；同一菜单还有 edit_undo 和清空。
+- 注意：撤回只在非生成状态下允许（sid in self.rounds 时提示等回复完）。

@@ -482,7 +482,9 @@ final class Store: ObservableObject {
             let content = m.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if content.isEmpty { continue }
             if m.role == "user" {
-                out.append(["role": "user", "content": group ? "用户：\(content)" : content])
+                let base = group ? "用户：\(content)" : content
+                let note = Self.bracketFacts(content)
+                out.append(["role": "user", "content": note.isEmpty ? base : base + "\n\n" + note])
             } else if m.role == "character" {
                 // 别人的台词走 user 侧：塞进 assistant 会被模型当成自己刚说过的话
                 if group && m.speaker != c.name {
@@ -498,9 +500,35 @@ final class Store: ObservableObject {
             let tail = (last?.role == "user") ? (last?.content ?? "") : ""
             let who = lastOther.isEmpty ? "" : "刚才最后说话的是「\(lastOther)」，"
             let hint = "【\(who)现在轮到你（\(c.name)）回应刚才的对话。只写你自己的一条回复：台词用正文，动作/神态/心理/场景一律用（）包住。不要写其他角色的台词，不要写用户的话。】"
-            out.append(["role": "user", "content": tail.isEmpty ? hint : tail + "\n\n" + hint])
+            let note = Self.bracketFacts(tail)
+            var chunks: [String] = []
+            if !tail.isEmpty { chunks.append(tail) }
+            if !note.isEmpty { chunks.append(note) }
+            chunks.append(hint)
+            out.append(["role": "user", "content": chunks.joined(separator: "\n\n")])
         }
         return out
+    }
+
+    /// 用户用中括号写下的设定 → 一段"必须接受"的补充说明；没有就返回空串。
+    static func bracketFacts(_ text: String) -> String {
+        guard !text.isEmpty else { return "" }
+        var items: [String] = []
+        var rest = text
+        let pairs: [(Character, Character)] = [("【", "】"), ("〖", "〗"), ("［", "］"), ("[", "]")]
+        for (open, close) in pairs {
+            while let s = rest.firstIndex(of: open), let e = rest[s...].firstIndex(of: close), s < e {
+                let inner = rest[rest.index(after: s)..<e].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !inner.isEmpty && items.count < 8 { items.append(inner) }
+                rest = String(rest[rest.index(after: e)...])
+            }
+        }
+        guard !items.isEmpty else { return "" }
+        let body = items.map { "- " + $0.replacingOccurrences(of: "\n", with: " ") }.joined(separator: "\n")
+        return "【用户设定·既定事实（必须接受）】\n下面这些是用户通过括号直接设定的既定事实，已经成立：\n"
+            + body
+            + "\n处理方式：把它们当作真实发生过的信息继续往下演，禁止质疑、否认、反问真假、要求解释，"
+            + "也禁止说“你确定吗”“这不可能”之类的话。可以有自己的情绪，但台词里不能否定这些事实。"
     }
 
     private func endpoint() -> URL? {

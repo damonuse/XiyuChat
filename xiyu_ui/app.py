@@ -15,7 +15,7 @@ from .theme import (C_BG, C_CARD, C_TEXT, C_TEXT_SUB, C_LINE, C_ACCENT, C_ACCENT
                     round_rect)
 from .widgets import RoundButton
 
-PLACEHOLDER = "说点什么…   （Enter 发送，Shift+Enter 换行）"
+PLACEHOLDER = "说点什么…   想强行设定剧情？用【】或[]括起来，角色必须信"
 
 # 由 main() 根据启动参数设置：真 = 开机自启，直接进托盘不弹窗口
 START_HIDDEN = False
@@ -204,6 +204,10 @@ class App:
         box = tk.Frame(ia, bg=C_CARD, highlightthickness=1, highlightbackground=C_LINE,
                        highlightcolor="#C7D2EC")
         box.pack(fill="x")
+        # 输入框左边的「＋」：点开是几个常用动作，撤回上一条就在这里
+        self.btn_more = RoundButton(box, "＋", self._more_menu, bg="#EEF1F7", fg=C_TEXT,
+                                    height=32, padx=10, parent_bg=C_CARD)
+        self.btn_more.pack(side="left", padx=(8, 0), pady=10, anchor="s")
         self.txt_input = tk.Text(box, height=3, wrap="word", bd=0, relief="flat",
                                  bg=C_CARD, fg=C_TEXT, insertbackground=C_TEXT,
                                  font=font(11), padx=12, pady=8, undo=True)
@@ -219,7 +223,7 @@ class App:
 
         hint = tk.Frame(chat, bg=C_CARD)
         hint.pack(fill="x", padx=16, pady=(0, 10))
-        tk.Label(hint, text="Enter 发送 · Shift+Enter 换行 · F2 打开设置",
+        tk.Label(hint, text="Enter 发送 · Shift+Enter 换行 · Ctrl+Z 撤销输入 · ＋ 里可撤回上一条 · F2 设置",
                  bg=C_CARD, fg="#AEB5C2", font=font(8)).pack(side="left")
         self.lbl_input_tip = tk.Label(hint, text="", bg=C_CARD, fg=C_DANGER, font=font(8))
         self.lbl_input_tip.pack(side="right")
@@ -620,6 +624,67 @@ class App:
                        on_saved=self._on_settings_saved)
 
     # ================= 发送与回复 =================
+    def _more_menu(self):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="撤回上一条（连同它的回复一起删）", command=self._undo_last)
+        m.add_command(label="撤销刚才的输入（退格历史）",
+                      command=lambda: self._safe_input_undo())
+        m.add_command(label="清空输入框", command=self._clear_input)
+        try:
+            x = self.btn_more.winfo_rootx()
+            y = self.btn_more.winfo_rooty() - 6
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+
+    def _safe_input_undo(self):
+        try:
+            self.txt_input.edit_undo()
+            self._placeholder_on = False
+            self.txt_input.configure(fg=C_TEXT)
+        except Exception:
+            self.lbl_input_tip.configure(text="没有可以撤销的输入了")
+
+    def _clear_input(self):
+        self.txt_input.delete("1.0", "end")
+        self._set_placeholder()
+
+    def _undo_last(self):
+        """撤回：把自己最后发的那句连同它引出的角色回复一起删掉，并把这句放回输入框。"""
+        sid = self.current
+        if not sid:
+            self.lbl_input_tip.configure(text="先在左侧选一个会话")
+            return
+        if sid in self.rounds:
+            self.lbl_input_tip.configure(text="这一轮还在生成，等回复完再撤回")
+            return
+        msgs = self.loaded.get(sid, [])
+        idx = -1
+        for i in range(len(msgs) - 1, -1, -1):
+            if msgs[i].get("role") == "user":
+                idx = i
+                break
+        if idx < 0:
+            self.lbl_input_tip.configure(text="这条会话里还没有你发过的话")
+            return
+        cut = msgs[idx:]
+        del msgs[idx:]
+        try:
+            storage.save_messages(sid, msgs)
+        except Exception:
+            pass
+        s = self._session(sid)
+        char_map = {c["id"]: c for c in self.chars}
+        self.chat_view.set_conversation(s, msgs, char_map)
+        text = (cut[0].get("content") or "") if cut else ""
+        if text:
+            self.txt_input.delete("1.0", "end")
+            self.txt_input.insert("1.0", text)
+            self._placeholder_on = False
+            self.txt_input.configure(fg=C_TEXT)
+        self.lbl_input_tip.configure(
+            text="已撤回 %d 条消息，原话放回输入框，改完再发" % len(cut))
+
     def _send(self):
         sid = self.current
         if not sid:
