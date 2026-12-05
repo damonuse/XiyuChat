@@ -511,3 +511,4 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 - 日志落地：paths.LOG_FILE 早有定义但没人写。updater.log() 懒导入 paths 后追加写 `[时间] updater: ...`，全程 try/except；app.main() 装 sys.excepthook 把未捕获异常也写进去，并记一条启动日志（版本、平台、frozen）。
 - 提示词两条新规则（1.1.12 主功能）：engine.HARD_FACT_RULE（设定即事实，最高优先级）与 engine.BRACKET_RULE（括号里不是台词，只有带冒号+引号如【她：“你好”】才算谁说出口的话），trusted_facts_note() 补一句"这些是设定不是台词"。Android MainActivity.HARD_FACT_RULE/BRACKET_RULE、iOS ChatView.swift hardFactRule/bracketRule 三端文案一致。
 - 实测记录（2026-12-05）：latest_release → v1.1.11 / assets=15 / trusted=True / digest c566963da2fc…；同尺寸全零假包被识破并重下；改坏一字节的缓存包被删重下；二次调用直接复用。
+- 发布说明接上 CI：build.yml 的 windows-x64 job 里加了 body_path: release/RELEASE_NOTES.md（只在这一个 job 写，避免多 job 互相覆盖）。约定 **release/RELEASE_NOTES.md 只放当前这一版**，历史版本挪到 release/NOTES_ARCHIVE.md，否则 Release 页面会堆一堆旧版本细节。此前所有版本 Release 正文都是空的，因为工作流从没传过 body。

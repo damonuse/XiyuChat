@@ -35,6 +35,8 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
+          # Release 说明就用 release/RELEASE_NOTES.md，只在这一个 job 里写，别让其它 job 覆盖
+          body_path: release/RELEASE_NOTES.md
           files: |
             XiyuSetup.exe
             Xiyu-${{ env.VERSION }}-windows-x64.zip
