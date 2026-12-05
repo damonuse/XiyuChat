@@ -14,8 +14,23 @@ try:
 except Exception:                                    # 非 Windows 平台
     winreg = None
 
+
+def ui_call(widget, fn, tries=3):
+    """从子线程把回调塞回主线程。
+
+    Tk 的 after 底层是 tk.call，主线程不在 mainloop 时会抛
+    RuntimeError: main thread is not in main loop；子线程没人接，流程就断了。
+    """
+    for _ in range(tries):
+        try:
+            widget.after(0, fn)
+            return True
+        except Exception:
+            time.sleep(0.05)
+    return False
+
 APP_NAMES = {"zh": "戏语", "en": "XiyuChat"}
-VERSION = "1.1.11"
+VERSION = "1.1.12"
 DESKTOP_NAME = "戏语"
 MENU_NAME = "戏语"
 EXE_NAME = "Xiyu.exe"
@@ -322,9 +337,9 @@ class Wizard(tk.Tk):
                 self._shortcut(os.path.join(self._desktop(), DESKTOP_NAME + ".lnk"), exe, target, "桌面")
             if self.menu_sc.get():
                 self._shortcut(os.path.join(self._start_menu(), MENU_NAME + ".lnk"), exe, target, "开始菜单")
-            self.after(0, lambda: self._done(exe))
+            ui_call(self, lambda: self._done(exe))
         except Exception as e:
-            self.after(0, lambda: self._failed(str(e)))
+            ui_call(self, lambda: self._failed(str(e)))
 
     def _desktop(self):
         p = os.path.join(os.environ.get("USERPROFILE", ""), "Desktop")

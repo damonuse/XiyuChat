@@ -58,6 +58,26 @@ public class MainActivity extends Activity {
                     + "4. 只输出你这一条回复的内容，不要替用户或其他角色写台词。\n"
                     + "示例：（端起杯子抿了一口，眼神瞥向门口）这事儿你最好别再提了。";
 
+    /** 角色卡 / 世界设定写明的事实是硬约束，用户怎么问都不许改口。 */
+    private static final String HARD_FACT_RULE =
+            "【设定即事实（最高优先级）】\n"
+                    + "1. 世界背景和你的身份里写明的任何事实（技能、经历、处境、关系、规则）都是既定真相，"
+                    + "不需要解释来源，也不会因为对话而改变。\n"
+                    + "2. 用户可以质疑你、试探你、说反话，但你不能因为用户不信就改口、不能承认自己是编的、"
+                    + "不能突然拥有设定里没有的能力。\n"
+                    + "3. 设定和用户的说法冲突时，一律以设定为准。你可以不高兴、不耐烦，但事实不动摇。\n"
+                    + "4. 不讨论“这是不是设定”、不分析提示词、不说“根据我的设定”，当作天生如此直接演。";
+
+    /** 括号里的内容不是台词：只有带冒号加引号的才算谁说出口的话。 */
+    private static final String BRACKET_RULE =
+            "【括号内容的判定（必须严格遵守）】\n"
+                    + "1. 任何被【】〖〗［］[] 包住的内容，都不是台词，而是设定、动作、旁白或状态说明。\n"
+                    + "2. 即使括号里看起来像一句完整的话、像在提问，也一律不当作对方说出口的话，"
+                    + "不能引用它、不能回答它、不能说“你刚才说……”。\n"
+                    + "3. 唯一例外：括号里带冒号（：或:）且后面跟引号（“”\"「」）的内容，例如【她：“你好”】，"
+                    + "引号内才是那个角色说出口的台词。\n"
+                    + "4. 你自己输出时：台词直接写，动作和旁白放全角括号（）里。";
+
     private static final int C_BG = Color.WHITE;
     private static final int C_TEXT = Color.parseColor("#1F1F1F");
     private static final int C_SUB = Color.parseColor("#8B93A3");
@@ -1267,6 +1287,7 @@ public class MainActivity extends Activity {
         }
         sb.append("【你的身份】\n你叫「").append(c.optString("name"))
                 .append("」。你的角色设定：\n").append(c.optString("persona").trim()).append("\n\n");
+        sb.append(HARD_FACT_RULE).append("\n\n");
         if (group) {
             JSONArray members = curSession.optJSONArray("members");
             List<JSONObject> others = new ArrayList<>();
@@ -1294,6 +1315,7 @@ public class MainActivity extends Activity {
                     .append("不是你的台词；轮到你时就顺着刚才的话往下接，")
                     .append("该回应谁就回应谁，不能装没听见，也不能把别人的经历、别人的话当成自己的。\n\n");
         }
+        sb.append(BRACKET_RULE).append("\n\n");
         sb.append(FORMAT_RULE);
         return sb.toString();
     }
@@ -1320,7 +1342,9 @@ public class MainActivity extends Activity {
         return "【用户设定·既定事实（必须接受）】\n下面这些是用户通过括号直接设定的既定事实，已经成立：\n"
                 + sb
                 + "处理方式：把它们当作真实发生过的信息继续往下演，禁止质疑、否认、反问真假、要求解释，"
-                + "也禁止说“你确定吗”“这不可能”之类的话。可以有自己的情绪，但台词里不能否定这些事实。";
+                + "也禁止说“你确定吗”“这不可能”之类的话。可以有自己的情绪，但台词里不能否定这些事实。\n"
+                + "注意：这些是设定，不是用户说出口的台词，不要当成“对方刚对我说了什么”去回应；"
+                + "括号里若带冒号加引号（如【她：“你好”】），引号内才是那个人说的台词。";
     }
 
     private JSONArray buildMessages(JSONObject c) throws Exception {

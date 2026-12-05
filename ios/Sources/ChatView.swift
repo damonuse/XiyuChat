@@ -156,6 +156,22 @@ let formatRule = """
 示例：（端起杯子抿了一口，眼神瞥向门口）这事儿你最好别再提了。
 """
 
+let hardFactRule = """
+【设定即事实（最高优先级）】
+1. 世界背景和你的身份里写明的任何事实（技能、经历、处境、关系、规则）都是既定真相，不需要解释来源，也不会因为对话而改变。
+2. 用户可以质疑你、试探你、说反话，但你不能因为用户不信就改口、不能承认自己是编的、不能突然拥有设定里没有的能力。
+3. 设定和用户的说法冲突时，一律以设定为准。你可以不高兴、不耐烦，但事实不动摇。
+4. 不讨论“这是不是设定”、不分析提示词、不说“根据我的设定”，当作天生如此直接演。
+"""
+
+let bracketRule = """
+【括号内容的判定（必须严格遵守）】
+1. 任何被【】〖〗［］[] 包住的内容，都不是台词，而是设定、动作、旁白或状态说明。
+2. 即使括号里看起来像一句完整的话、像在提问，也一律不当作对方说出口的话，不能引用它、不能回答它、不能说“你刚才说……”。
+3. 唯一例外：括号里带冒号（：或:）且后面跟引号（“”"「」）的内容，例如【她：“你好”】，引号内才是那个角色说出口的台词。
+4. 你自己输出时：台词直接写，动作和旁白放全角括号（）里。
+"""
+
 let defaultGlobal = "你是一个沉浸式角色扮演引擎。始终以角色身份说话，不要提及自己是 AI，不要跳出设定。"
 
 let termsVersion = "1"
@@ -459,6 +475,7 @@ final class Store: ObservableObject {
             if !w.isEmpty { parts.append("【世界背景】\n" + w) }
         }
         parts.append("【你的身份】\n你叫「\(c.name)」。你的角色设定：\n\(c.persona)")
+        parts.append(hardFactRule)
         if group {
             let others = session.members.compactMap { actorBy($0) }.filter { $0.id != c.id }
             var lines: [String] = ["【同场角色】这轮对话里还有：\(others.isEmpty ? "无" : others.map { $0.name }.joined(separator: "、"))。"]
@@ -469,6 +486,7 @@ final class Store: ObservableObject {
             lines.append("所有人都在同一个世界里，彼此看得见、听得见对方说了什么、做了什么。聊天记录里以「名字：」开头的是别人说的话，是真实发生在这场景里的事，不是你的台词；轮到你时就顺着刚才的话往下接，该回应谁就回应谁，不能装没听见，也不能把别人的经历、别人的话当成自己的。")
             parts.append(lines.joined(separator: "\n"))
         }
+        parts.append(bracketRule)
         parts.append(formatRule)
         return parts.joined(separator: "\n\n")
     }
@@ -529,6 +547,8 @@ final class Store: ObservableObject {
             + body
             + "\n处理方式：把它们当作真实发生过的信息继续往下演，禁止质疑、否认、反问真假、要求解释，"
             + "也禁止说“你确定吗”“这不可能”之类的话。可以有自己的情绪，但台词里不能否定这些事实。"
+            + "\n注意：这些是设定，不是用户说出口的台词，不要当成“对方刚对我说了什么”去回应；"
+            + "括号里若带冒号加引号（如【她：“你好”】），引号内才是那个人说的台词。"
     }
 
     private func endpoint() -> URL? {

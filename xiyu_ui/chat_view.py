@@ -125,12 +125,24 @@ class ChatView(tk.Frame):
         c.create_text(cx, h // 2 + 16, text=self.empty_hint, font=self.f_body,
                       fill="#AAB2C0")
 
+    def _bbox(self, tid, w=60, h=20):
+        """canvas.bbox 在文本为空、或还没被真正渲染出来时返回 None。
+
+        以前直接 bbox[3] / bbox[2] 取下标，一旦碰到空消息就 TypeError；
+        这个异常如果发生在消息泵里，整个泵就停了（窗口还在，但发什么都没反应）。
+        这里统一兜底成一个小尺寸，让排版能继续。
+        """
+        bb = self.canvas.bbox(tid)
+        if not bb:
+            return (0, 0, w, h)
+        return bb
+
     def _draw_notice(self, text, width, y):
         c = self.canvas
         tid = c.create_text(width // 2, y, text=text, font=self.f_meta,
                             fill=C_TEXT_SUB, anchor="n", width=max(200, width - 180),
                             justify="center")
-        bbox = c.bbox(tid)
+        bbox = self._bbox(tid)
         return bbox[3] + 6
 
     def _draw_error(self, text, width, y):
@@ -138,7 +150,7 @@ class ChatView(tk.Frame):
         maxw = int(min(width - 160, 620))
         tid = c.create_text(width // 2, y + 11, text=text, font=self.f_meta,
                             fill="#A2443F", anchor="nw", width=maxw - 28, justify="left")
-        bbox = c.bbox(tid)
+        bbox = self._bbox(tid, w=120, h=18)
         wpx, hpx = bbox[2] - bbox[0], bbox[3] - bbox[1]
         x1 = (width - (wpx + 28)) // 2
         round_rect(c, x1, y, x1 + wpx + 28, y + hpx + 22, r=10,
@@ -153,7 +165,7 @@ class ChatView(tk.Frame):
         text = msg.get("content", "")
         tid = c.create_text(width - pad_right - 16, y + 12, text=text, font=self.f_body,
                             fill="#FFFFFF", anchor="nw", width=maxw, justify="left")
-        bbox = c.bbox(tid)
+        bbox = self._bbox(tid, w=80, h=22)
         wpx, hpx = bbox[2] - bbox[0], bbox[3] - bbox[1]
         x2 = width - pad_right
         x1 = x2 - (wpx + 28)
@@ -185,7 +197,7 @@ class ChatView(tk.Frame):
         tx = pad_left + 46
         tid = c.create_text(tx + 14, y + 46, text=text, font=self.f_body,
                             fill=C_TEXT, anchor="nw", width=maxw - 28, justify="left")
-        bbox = c.bbox(tid)
+        bbox = self._bbox(tid, w=90, h=22)
         wpx, hpx = bbox[2] - bbox[0], bbox[3] - bbox[1]
         round_rect(c, tx, y + 38, tx + wpx + 28, y + 38 + hpx + 24, r=12,
                    fill=C_CHAR_BUBBLE, outline=C_LINE)

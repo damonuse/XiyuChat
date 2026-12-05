@@ -493,3 +493,21 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 - 中括号设定：engine.extract_bracketed() 认【】、〖〗、［］、[] 四种括号，trusted_facts_note() 拼一段"既定事实必须接受"的说明，追加到本轮 user 消息末尾（单聊、群聊都追加）。没括号就不追加，角色可以照常怀疑。Android 用 bracketFacts()、iOS 用 bracketFacts(_:)，规则文案三端一致。
 - 撤回：桌面端输入框左侧「＋」按钮（RoundButton）弹出 tk.Menu，第一项 _undo_last()：从当前会话消息里找最后一条 role=user 的记录，连同其后的角色回复一起删掉、save_messages() 重存、chat_view.set_conversation() 重绘，原话塞回输入框；同一菜单还有 edit_undo 和清空。
 - 注意：撤回只在非生成状态下允许（sid in self.rounds 时提示等回复完）。
+
+## 26. 1.1.12 安全与稳定性第一批（2026-12-05）
+
+起因是一份针对 99f4427（1.1.10，桌面端 5174 行）的审计。拆两批，这是第一批：更新通道、消息泵、日志。第二批（更新流程改回 stage→同卷 rename 双改名 + 反向回滚、macOS src_dir = app_root 死 bug、pgrep 误杀、托盘图标句柄泄漏）留到验过这批再动。
+
+- 更新包哈希校验：GitHub Release API 确实返回每个 asset 的 `digest`（实测 releases/latest 有 `sha256:8f63…`）。latest_release() 把它剥前缀、小写化塞进 asset["digest"]；download() 每下完一个线路就 sha256_file() 核对，不匹配就删掉换线路，八条都不行就抛错。**Release 没给 digest 时直接拒绝下载安装**，提示去发布页手动下载——宁可不更新，也不装来源不明的 exe。
+- 镜像不再当作信任来源：fetch_via_mirrors() 改成返回 `(payload, trusted)`，先给直连一个 5 秒短超时（拿到 trusted=True），失败才走 gh-proxy 等镜像（trusted=False）。latest_release() 把 trusted 一起带出。trusted=False 时 UI 只显示"来源未经校验，请到发布页手动下载"，绝不触发自动安装。短超时的原因：国内直连 GitHub 经常要等十几秒才失败，等太久像程序卡死。
+- 默认不再静默自动装：新增配置 `auto_download`（DEFAULT_CONFIG 里默认 False）。_on_update_result() 只有 auto_download 为真且 trusted 为真才调 _update_now(quiet=True)；否则只更新提示条 + 托盘 notify。设置页「更新与启动」加了一个复选框，silent_update 的说明改成"仅在上面一项打开时生效"。
+- 替换前二次校验：apply_update() / apply_update_posix() 新增 digest 参数，动手前再核一遍哈希（下载完到替换之间隔了几分钟，文件可能被改）。app._apply_downloaded() 从 self.update_asset 取 digest 传下去。
+- copy_tree_now() 的"大小相等即最新"改成 _same_file()：先比 size 快速跳过，再比 sha256。以前改一个数字、大小不变就会静默漏装，最后只校验 Xiyu.exe 字节数，日志写 update verified 而实际是新旧混合代码。
+- zip 解压加路径穿越检查（extract_to_stage），tarfile.extractall 显式传 filter="data"（3.9/3.10/3.11 上不是默认值，恶意 tar 能写到 ~/.bashrc）。注意 3.9 不支持 filter 关键字，所以包了 TypeError 回退。
+- 消息泵兜底：app._poll() 整体 try/finally，finally 里排下一次 after。以前 _handle/render 抛一次异常，`self.root.after(60, self._poll)` 就执行不到，泵永久停摆——窗口还活着、还能打字，但发出去没任何反应，是最难查的假死。现在异常写 updater.log 并显示在提示行（只显示前 3 次）。
+- bbox 判空：chat_view 新增 _bbox()，canvas.bbox 在文本为空/未渲染时返回 None，以前直接 bbox[3] 就 TypeError。现在兜底成小尺寸，排版继续。
+- 跨线程 after：widgets.ui_call()（installer.py 里有一份本地副本，它是独立单文件），替换 app.py:824、dialogs.py 113/457/553、installer.py 两处。Tk 的 after 底层是 tk.call，主线程不在 mainloop 时会抛 RuntimeError: main thread is not in main loop，子线程没人接就断流程。
+- 托盘"快捷聊天"修好：_quick_send() 原来调 self._set_input(text)，这个方法根本不存在，AttributeError 被 try/except 吞掉后输入框仍是空的，_send() 直接 return——这个功能其实一条消息都没发出去过。现在直接写 txt_input。
+- 日志落地：paths.LOG_FILE 早有定义但没人写。updater.log() 懒导入 paths 后追加写 `[时间] updater: ...`，全程 try/except；app.main() 装 sys.excepthook 把未捕获异常也写进去，并记一条启动日志（版本、平台、frozen）。
+- 提示词两条新规则（1.1.12 主功能）：engine.HARD_FACT_RULE（设定即事实，最高优先级）与 engine.BRACKET_RULE（括号里不是台词，只有带冒号+引号如【她：“你好”】才算谁说出口的话），trusted_facts_note() 补一句"这些是设定不是台词"。Android MainActivity.HARD_FACT_RULE/BRACKET_RULE、iOS ChatView.swift hardFactRule/bracketRule 三端文案一致。
+- 实测记录（2026-12-05）：latest_release → v1.1.11 / assets=15 / trusted=True / digest c566963da2fc…；同尺寸全零假包被识破并重下；改坏一字节的缓存包被删重下；二次调用直接复用。

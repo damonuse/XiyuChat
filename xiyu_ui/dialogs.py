@@ -11,6 +11,7 @@ from tkinter import ttk, messagebox, filedialog
 from xiyu_core import llm, paths, storage, usage, updater
 from .theme import (C_BG, C_CARD, C_TEXT, C_TEXT_SUB, C_ACCENT, C_ACCENT_DARK,
                     C_LINE, C_DANGER, C_ACCENT_SOFT, FONT_FAMILY, font)
+from .widgets import ui_call
 
 
 def _n(v):
@@ -110,7 +111,7 @@ class SettingsWindow(tk.Toplevel):
                 info, err = llm.query_balance(base, key), ""
             except Exception as e:
                 info, err = None, str(e)
-            self.after(0, lambda: self._balance_done(info, err))
+            ui_call(self, lambda: self._balance_done(info, err))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -354,9 +355,19 @@ class SettingsWindow(tk.Toplevel):
             selectcolor="#FFFFFF")
         self.cb_notify.pack(fill="x", pady=(8, 0))
 
+        # 默认关：发现新版本只提示，用户点一次才下载安装。
+        # 打开后会在后台自动下载、校验 sha256、替换并重启。
+        self.v_autodl = tk.BooleanVar(value=bool(self.cfg.get("auto_download", False)))
+        self.cb_autodl = tk.Checkbutton(
+            p6, text="发现新版本后自动下载并安装（省事，但更新会自己重启程序）",
+            variable=self.v_autodl, bg=C_CARD, fg=C_TEXT,
+            activebackground=C_CARD, font=font(10), anchor="w",
+            selectcolor="#FFFFFF")
+        self.cb_autodl.pack(fill="x", pady=(8, 0))
+
         self.v_silent = tk.BooleanVar(value=bool(self.cfg.get("silent_update", True)))
         self.cb_silent = tk.Checkbutton(
-            p6, text="静默更新：开机自启时后台直接下好并自动替换，下次打开就是新版",
+            p6, text="开机自启时后台安静地更新完（不弹窗口；仅在上面一项打开时生效）",
             variable=self.v_silent, bg=C_CARD, fg=C_TEXT,
             activebackground=C_CARD, font=font(10), anchor="w",
             selectcolor="#FFFFFF")
@@ -381,7 +392,8 @@ class SettingsWindow(tk.Toplevel):
                     kind="soft", padx=10, pady=3).pack(anchor="w", pady=(6, 0))
 
         _hint(p6, "更新使用 gh-proxy / ghfast 等公开镜像访问 GitHub，普通网络也能查版本、下安装包。"
-                  "\n关掉「自动检查」和「更新策略」里的关闭档效果一样；静默更新失败时会退回提示手动更新。"
+                  "\n镜像只负责搬运字节：每个安装包都会用 Release 里的 sha256 校验，对不上就不装。"
+                  "\n关掉「自动检查」和「更新策略」里的关闭档效果一样；下载或校验失败时会退回提示手动更新。"
                   "\n开机自启写在 HKCU 的 Run 键里，勾掉即删除，不写系统服务。").pack(fill="x", pady=(10, 0))
 
         # --- 底部 ---
@@ -397,7 +409,7 @@ class SettingsWindow(tk.Toplevel):
         try:
             off = self.v_policy.get() == "off"
             state = "disabled" if off else "normal"
-            for w in (self.cb_auto, self.cb_notify, self.cb_silent):
+            for w in (self.cb_auto, self.cb_notify, self.cb_autodl, self.cb_silent):
                 w.configure(state=state, fg=(C_TEXT_SUB if off else C_TEXT))
         except Exception:
             pass
@@ -443,7 +455,7 @@ class SettingsWindow(tk.Toplevel):
                 msg, ok = "连接成功，模型回复：%s" % reply[:30], True
             except Exception as e:
                 msg, ok = str(e)[:120], False
-            self.after(0, lambda: self.lbl_test.configure(
+            ui_call(self, lambda: self.lbl_test.configure(
                 text=msg, fg="#2F7A4F" if ok else C_DANGER))
 
         threading.Thread(target=work, daemon=True).start()
@@ -539,7 +551,7 @@ class SettingsWindow(tk.Toplevel):
                 self.lbl_upd.configure(
                     text=msg,
                     fg=C_TEXT_SUB if ok else (C_DANGER if ok is None else C_ACCENT))
-            self.after(0, done)
+            ui_call(self, done)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -590,6 +602,7 @@ class SettingsWindow(tk.Toplevel):
             "balance_auto_refresh": bool(self.v_auto_balance.get()),
             "auto_update": bool(getattr(self, "v_auto_update", tk.BooleanVar(value=True)).get()),
             "update_policy": getattr(self, "v_policy", tk.StringVar(value="all")).get(),
+            "auto_download": bool(getattr(self, "v_autodl", tk.BooleanVar(value=False)).get()),
             "silent_update": bool(getattr(self, "v_silent", tk.BooleanVar(value=True)).get()),
             "notify_update": bool(getattr(self, "v_notify", tk.BooleanVar(value=True)).get()),
             "autostart": bool(getattr(self, "v_autostart", tk.BooleanVar(value=False)).get()),

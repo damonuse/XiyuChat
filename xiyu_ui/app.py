@@ -13,7 +13,7 @@ from .dialogs import SettingsWindow, CharacterDialog, MemoryWindow
 from .theme import (C_BG, C_CARD, C_TEXT, C_TEXT_SUB, C_LINE, C_ACCENT, C_ACCENT_SOFT,
                     C_DANGER, C_BANNER, C_BANNER_SUB, FONT_FAMILY, font, avatar_color,
                     round_rect)
-from .widgets import RoundButton
+from .widgets import RoundButton, ui_call
 
 PLACEHOLDER = "说点什么…   想强行设定剧情？用【】或[]括起来，角色必须信"
 
@@ -821,7 +821,7 @@ class App:
                 err = ""
             except Exception as e:
                 text, err = "", str(e)
-            self.root.after(0, lambda: callback(text, err))
+            ui_call(self.root, lambda: callback(text, err))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -856,38 +856,59 @@ class App:
         self.q.put(("ok", sid, token, cid, cname, reply))
 
     def _poll(self):
+        """消息泵。
+
+        这里必须保证「不管里面发生什么，最后都还会再排一次 after」。
+        以前没有兜底：_handle/render 抛一次异常，下面那行 after 就再也执行不到，
+        泵永久停摆，窗口还活着、还能打字，但发出去没任何反应——最难查的那种假死。
+        """
         try:
-            while True:
-                ev = self.q.get_nowait()
-                if ev and ev[0] == "mem":
-                    self._handle_memory(ev)
-                elif ev and ev[0] == "note":
-                    self.lbl_input_tip.configure(text=ev[1])
-                else:
-                    self._handle(ev)
-        except queue.Empty:
-            pass
-        try:
-            while True:
-                kind, payload = self.ui_q.get_nowait()
-                if kind == "show":
-                    self._show_window()
-                elif kind == "quick":
-                    self._show_window(quick=True)
-                elif kind == "quit":
-                    self._quit_app()
-                elif kind == "update":
-                    self._on_update_result(*payload)
-                elif kind == "progress":
-                    self.upd_label.configure(text="正在下载新版本… " + payload)
-                elif kind == "downloaded":
-                    self._apply_downloaded(payload)
-                elif kind == "update_error":
-                    self._updating = False
-                    self.upd_label.configure(text="更新失败：" + payload)
-        except queue.Empty:
-            pass
-        self.root.after(60, self._poll)
+            try:
+                while True:
+                    ev = self.q.get_nowait()
+                    if ev and ev[0] == "mem":
+                        self._handle_memory(ev)
+                    elif ev and ev[0] == "note":
+                        self.lbl_input_tip.configure(text=ev[1])
+                    else:
+                        self._handle(ev)
+            except queue.Empty:
+                pass
+            except Exception as e:
+                updater.log("poll 处理回复时出错：%r" % (e,))
+                self._poll_errors = getattr(self, "_poll_errors", 0) + 1
+                if self._poll_errors <= 3:
+                    try:
+                        self.lbl_input_tip.configure(text="出错了：%s" % e)
+                    except Exception:
+                        pass
+            try:
+                while True:
+                    kind, payload = self.ui_q.get_nowait()
+                    if kind == "show":
+                        self._show_window()
+                    elif kind == "quick":
+                        self._show_window(quick=True)
+                    elif kind == "quit":
+                        self._quit_app()
+                    elif kind == "update":
+                        self._on_update_result(*payload)
+                    elif kind == "progress":
+                        self.upd_label.configure(text="正在下载新版本… " + payload)
+                    elif kind == "downloaded":
+                        self._apply_downloaded(payload)
+                    elif kind == "update_error":
+                        self._updating = False
+                        self.upd_label.configure(text="更新失败：" + payload)
+            except queue.Empty:
+                pass
+            except Exception as e:
+                updater.log("poll 处理界面事件时出错：%r" % (e,))
+        finally:
+            try:
+                self.root.after(60, self._poll)
+            except Exception:
+                pass
 
     def _handle(self, ev):
         kind, sid, token, cid, cname, payload = ev
@@ -1010,10 +1031,16 @@ class App:
             return
         self._quick_entry.delete(0, "end")
         self._show_window()
+        # 以前这里调的是 self._set_input(text)，但这个方法根本不存在，
+        # AttributeError 被 try/except 吞掉之后输入框仍是空的，_send 直接返回，
+        # 于是「快捷聊天」其实一条都发不出去。这里直接写 Text 控件。
         try:
-            self._set_input(text)
-        except Exception:
-            pass
+            self.txt_input.delete("1.0", "end")
+            self.txt_input.insert("1.0", text)
+            self._placeholder_on = False
+            self.txt_input.configure(fg=C_TEXT)
+        except Exception as e:
+            updater.log("快捷聊天写入输入框失败：%r" % (e,))
         self._send()
         try:
             self._quick_win.destroy()
@@ -1061,17 +1088,28 @@ class App:
             if manual:
                 messagebox.showinfo("检查更新", "已经是最新版本（%s）。" % paths.VERSION, parent=self.root)
             return
-        text = "发现新版本 %s（当前 %s）　点这里更新" % (info["version"], paths.VERSION)
-        self.upd_label.configure(text=text)
+
+        trusted = bool(info.get("trusted"))
+        if not trusted:
+            # 元数据是经第三方镜像拿到的，版本号和哈希都可能被改过，不能作为自动安装的依据
+            self.upd_label.configure(
+                text="发现新版本 %s　（来源未经校验，请点这里到发布页手动下载）" % info["version"])
+        else:
+            self.upd_label.configure(
+                text="发现新版本 %s（当前 %s）　点这里更新" % (info["version"], paths.VERSION))
         try:
             self.upd_bar.pack(fill="x", after=self.banner)
         except Exception:
             self.upd_bar.pack(fill="x")
-        if silent:
-            self._update_now(quiet=True)
-        elif self.cfg.get("auto_update", True) \
-                and self.cfg.get("update_policy", "all") != "off":
-            # 发现了就直接在后台下，不用等人去点提示条（Windows / Linux / macOS 都自己换）
+
+        if not trusted:
+            if not manual and self.tray and self.cfg.get("notify_update", True):
+                self.tray.notify("戏语有新版本",
+                                 "%s 可以更新了。这次没能验证来源，请到发布页手动下载。" % info["version"])
+            return
+
+        auto_dl = bool(self.cfg.get("auto_download", False))
+        if auto_dl and self.cfg.get("update_policy", "all") != "off":
             self._update_now(quiet=True)
         elif not manual and self.tray and self.cfg.get("notify_update", True):
             self.tray.notify("戏语有新版本", "%s 可以更新了，点主界面上的提示条。" % info["version"])
@@ -1079,11 +1117,30 @@ class App:
     def _update_now(self, quiet=False):
         if not self.update_info or self._updating:
             return
-        asset = updater.pick_asset(self.update_info, "update")
+        info = self.update_info
+        if not info.get("trusted"):
+            # 未经校验的版本只能手动装，自动流程一律不碰
+            updater.log("跳过自动更新：元数据来源不可信")
+            if not quiet:
+                messagebox.showwarning(
+                    "更新", "这次没能验证更新包的来源（可能是镜像线路返回的），\n"
+                            "为了安全不自动替换。点确定打开下载页，手动下载即可。",
+                    parent=self.root)
+            updater.open_release_page()
+            return
+        asset = updater.pick_asset(info, "update")
         if not asset:
             if not quiet:
                 messagebox.showwarning("更新", "这个版本没有找到当前系统的安装包，先打开发布页手动下载。",
                                        parent=self.root)
+            updater.open_release_page()
+            return
+        if not asset.get("digest"):
+            updater.log("跳过自动更新：%s 没有 digest" % asset.get("name"))
+            if not quiet:
+                messagebox.showwarning(
+                    "更新", "这个版本没有提供校验值，为了安全不自动安装。\n点确定打开下载页手动下载。",
+                    parent=self.root)
             updater.open_release_page()
             return
         target = updater.install_dir()
@@ -1096,6 +1153,7 @@ class App:
             updater.open_release_page()
             return
         self._updating = True
+        self.update_asset = asset
         self.upd_label.configure(text="正在下载 %s …" % asset["name"])
         if not quiet:
             self._show_window()
@@ -1117,12 +1175,15 @@ class App:
     def _apply_downloaded(self, path):
         self.upd_label.configure(text="下载完成，正在重启安装…")
         hidden = START_HIDDEN and bool(self.cfg.get("silent_update", True))
+        digest = (getattr(self, "update_asset", None) or {}).get("digest", "")
         updater.note_apply(paths.VERSION)
         try:
             updater.apply_update(path, target=updater.install_dir(),
-                                 launch_args=("--tray" if hidden else ""))
+                                 launch_args=("--tray" if hidden else ""),
+                                 digest=digest)
         except Exception as e:
             self._updating = False
+            updater.log("替换失败：%s" % e)
             messagebox.showerror("更新", "替换文件失败：%s" % e, parent=self.root)
             return
         self.root.after(400, self._quit_app)
@@ -1178,6 +1239,20 @@ def main(start_hidden=False):
     START_HIDDEN = bool(start_hidden)
     _dpi_aware()
     paths.ensure_dirs()
+    # 出问题的时候总得有个地方看：以后凡是没被 catch 的异常都落到 app.log
+    def _hook(exc_type, exc, tb):
+        try:
+            import traceback
+            updater.log("未捕获异常：\n" + "".join(traceback.format_exception(exc_type, exc, tb)))
+        except Exception:
+            pass
+        try:
+            sys.__excepthook__(exc_type, exc, tb)
+        except Exception:
+            pass
+    sys.excepthook = _hook
+    updater.log("启动 v%s（%s, frozen=%s）" % (paths.VERSION, sys.platform,
+                                          getattr(sys, "frozen", False)))
     try:
         updater.cleanup_old_versions()
     except Exception:

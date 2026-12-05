@@ -1,8 +1,26 @@
 """通用小组件：Canvas 圆角按钮。"""
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 
 from .theme import C_ACCENT, font, round_rect
+
+
+def ui_call(widget, fn, tries=3):
+    """从子线程把回调塞回主线程。
+
+    Tk 的 after 底层是 tk.call；主线程不在 mainloop 里的时候（wait_window 嵌套循环、
+    窗口正在销毁）它会抛 RuntimeError: main thread is not in main loop。
+    子线程里没人接这个异常，会直接把流程打断。这里重试几次，还是不行就放弃——
+    那种情况基本就是程序正在退出，界面已经不需要更新了。
+    """
+    for i in range(tries):
+        try:
+            widget.after(0, fn)
+            return True
+        except Exception:
+            time.sleep(0.05)
+    return False
 
 
 def _parent_bg(master, fallback="#F5F6FA"):

@@ -2,8 +2,17 @@
 
 考虑到大部分用户没有代理，这里所有 GitHub 请求都会依次尝试公开加速镜像，
 直连放最后。镜像地址来自公开列表：gh-proxy.com、ghfast.top、ghproxy.net、gh-proxy.net。
-用户可以在设置里关掉自动检查，也可以限定「只跟大版本」。
+
+安全约定（重要）：
+  镜像只是「传输通道」，不是信任来源。同一份安装包会有两种来源——
+  直连 api.github.com 拿到的元数据（可信），和经镜像拿到的（不可信，元数据可能被改）。
+  因此：
+    * 下载完成后一律用 sha256 校验，校验源是 Release 资产自带的 digest；
+    * 只有元数据来自直连时，才允许「后台自动下载并自动替换」；
+      元数据经镜像拿到时最多提示一下，让用户自己去 Release 页确认。
+  另外，校验不通过的文件直接删除，不会进入替换流程。
 """
+import hashlib
 import json
 import os
 import platform
@@ -22,7 +31,8 @@ REPO = "damonuse/XiyuChat"
 RELEASE_API = "https://api.github.com/repos/%s/releases/latest" % REPO
 RELEASES_PAGE = "https://github.com/%s/releases/latest" % REPO
 
-# 加速镜像：直接拼在原始链接前面即可（空字符串表示直连）
+# 加速镜像：直接拼在原始链接前面即可（空字符串表示直连）。
+# 这些域名随时可能挂掉或被人接手，所以它们只用来搬运字节，不用来决定「该装什么」。
 MIRRORS = [
     "https://gh-proxy.com/",
     "https://ghfast.top/",
@@ -32,6 +42,24 @@ MIRRORS = [
 ]
 
 UA = "XiyuChat-Updater/1.0"
+
+
+def log(msg):
+    """把更新相关的事件写进数据目录的 app.log（paths.LOG_FILE 之前定义了却没人用）。"""
+    line = "[%s] updater: %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
+    try:
+        from . import paths  # 延迟导入，installer 单独跑的时候也不会炸
+        target = getattr(paths, "LOG_FILE", "") or ""
+    except Exception:
+        target = ""
+    if not target:
+        return
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
 
 
 # ---------------- 基础 ----------------
@@ -49,16 +77,38 @@ def _get(url, timeout=12, binary=False):
         return r.read() if binary else r.read().decode("utf-8", "replace")
 
 
-def fetch_via_mirrors(path, timeout=12, want_json=True):
-    """path 是完整的 https://github.com/... 或 https://api.github.com/... 地址。"""
+def sha256_file(path, chunk=1024 * 1024):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                break
+            h.update(b)
+    return h.hexdigest()
+
+
+def fetch_via_mirrors(path, timeout=12, want_json=True, direct_timeout=5):
+    """path 是完整的 https://github.com/... 或 https://api.github.com/... 地址。
+
+    返回 (payload, trusted)：trusted 表示这份数据是不是直连 api.github.com 拿到的。
+    顺序是先给直连一个短超时（拿到就算可信），不行再走镜像（能用，但不作数）。
+    直连给短超时是因为国内直连 GitHub 经常要等十几秒才失败，等太久会让人以为程序卡死。
+    """
     last = None
+    try:
+        raw = _get(path, timeout=min(timeout, direct_timeout))
+        payload = json.loads(raw) if want_json else raw
+        return payload, True
+    except Exception as e:
+        last = e
     for prefix in MIRRORS:
-        url = prefix + path
+        if not prefix:
+            continue
         try:
-            raw = _get(url, timeout=timeout)
-            if want_json:
-                return json.loads(raw)
-            return raw
+            raw = _get(prefix + path, timeout=timeout)
+            payload = json.loads(raw) if want_json else raw
+            return payload, False
         except Exception as e:
             last = e
             continue
@@ -90,16 +140,27 @@ def is_major(remote, local):
 
 # ---------------- 检查 ----------------
 def latest_release():
-    """返回 {version, tag, name, body, assets:[{name, url, size}], html_url}。"""
-    data = fetch_via_mirrors(RELEASE_API, timeout=15)
+    """返回 {version, tag, name, body, assets:[{name, url, size, digest}], html_url, trusted}。
+
+    trusted 为 False 表示这份元数据是经第三方镜像拿到的，里面的 version/digest
+    都不能作为「自动安装」的依据，调用方应当降级成「提示 + 打开发布页」。
+    """
+    data, trusted = fetch_via_mirrors(RELEASE_API, timeout=15)
     tag = (data.get("tag_name") or "").strip()
     assets = []
     for a in data.get("assets") or []:
+        digest = (a.get("digest") or "").strip().lower()
+        if digest.startswith("sha256:"):
+            digest = digest[7:]
+        elif not digest:
+            digest = ""
         assets.append({
             "name": a.get("name") or "",
             "url": a.get("browser_download_url") or "",
             "size": int(a.get("size") or 0),
+            "digest": digest,
         })
+    log("latest_release -> %s assets=%d trusted=%s" % (tag, len(assets), trusted))
     return {
         "version": tag.lstrip("vV"),
         "tag": tag,
@@ -107,6 +168,7 @@ def latest_release():
         "body": (data.get("body") or "").strip(),
         "assets": assets,
         "html_url": data.get("html_url") or RELEASES_PAGE,
+        "trusted": trusted,
     }
 
 
@@ -184,26 +246,51 @@ def pick_asset(info, kind="update"):
 
 
 # ---------------- 下载 ----------------
+def _verify(path, asset):
+    """用 Release 自带的 sha256 校验下载结果，返回 (ok, 说明)。"""
+    want = (asset.get("digest") or "").lower()
+    if not want:
+        return False, "发布页没有提供 sha256 校验值"
+    got = sha256_file(path)
+    if got != want:
+        return False, "sha256 不匹配（期望 %s…，实际 %s…）" % (want[:12], got[:12])
+    return True, got[:12]
+
+
 def download(asset, dest_dir=None, progress=None, timeout=30):
     """下载资产，返回本地文件路径。progress(done, total) 会被反复调用。
 
-    - 已经下好的包（大小对得上）直接复用，不重复下：多开几个窗口时不会再一起去抢同一个文件。
+    - 已经下好的包（sha256 对得上）直接复用，不重复下。
     - 临时文件带 pid，避免两个进程写同一个 .part 撞出 WinError 32。
+    - 每个镜像下完都立刻校验 sha256，不通过就删掉换下一个线路；
+      全部线路都拿不到一份哈希正确的文件就报错，绝不把可疑文件交给替换流程。
     """
+    if not asset.get("digest"):
+        log("拒绝下载 %s：Release 没有提供 digest" % asset.get("name"))
+        raise RuntimeError("这个版本没有提供校验值，为了安全不自动安装。\n"
+                           "请在发布页手动下载安装包。")
     dest_dir = dest_dir or os.path.join(tempfile.gettempdir(), "XiyuUpdate")
     os.makedirs(dest_dir, exist_ok=True)
     dest = os.path.join(dest_dir, asset["name"])
     want = int(asset.get("size") or 0)
-    try:
-        if os.path.exists(dest) and (not want or os.path.getsize(dest) >= want * 0.98):
+
+    if os.path.exists(dest):
+        ok, why = _verify(dest, asset)
+        if ok:
+            log("复用已下载的 %s（sha256 %s）" % (asset["name"], why))
             if progress:
                 try:
-                    progress(os.path.getsize(dest), want or os.path.getsize(dest))
+                    n = os.path.getsize(dest)
+                    progress(n, want or n)
                 except Exception:
                     pass
             return dest
-    except Exception:
-        pass
+        log("已存在的 %s 校验失败，重新下载：%s" % (asset["name"], why))
+        try:
+            os.remove(dest)
+        except Exception:
+            pass
+
     part = dest + ".%d.part" % os.getpid()
     last = None
     for prefix in MIRRORS:
@@ -227,12 +314,17 @@ def download(asset, dest_dir=None, progress=None, timeout=30):
                         except Exception:
                             pass
             size = os.path.getsize(part)
-            if asset.get("size") and size < asset["size"] * 0.98:
-                raise RuntimeError("下载不完整：%d / %d" % (size, asset["size"]))
+            if want and size != want:
+                raise RuntimeError("大小不符：%d / %d" % (size, want))
+            ok, why = _verify(part, asset)
+            if not ok:
+                raise RuntimeError("校验失败：" + why)
             os.replace(part, dest)
+            log("下载完成 %s（来源 %s，sha256 %s）" % (asset["name"], prefix or "直连", why))
             return dest
         except Exception as e:
             last = e
+            log("线路 %s 失败：%s" % (prefix or "直连", e))
             try:
                 if os.path.exists(part):
                     os.remove(part)
@@ -343,11 +435,31 @@ def extract_to_stage(zip_path, target=None):
     if os.path.isdir(stage):
         shutil.rmtree(stage, ignore_errors=True)
     with zipfile.ZipFile(zip_path) as z:
+        # 只解压普通文件/目录，挡掉 ../ 之类的路径穿越（包是第三方镜像搬来的）
+        for info in z.infolist():
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/"):
+                raise RuntimeError("安装包里出现了可疑路径：%s" % info.filename)
         z.extractall(stage)
     root = zip_root(zip_path)
     src = os.path.join(stage, root) if root else stage
     size = os.path.getsize(os.path.join(src, "Xiyu.exe"))
     return stage, src, size
+
+
+def _same_file(a, b):
+    """判断两个文件内容是否一致。
+
+    以前只比大小，「改一个数字、大小不变」就会被当成「已是最新」静默跳过，
+    最后只校验 Xiyu.exe 的字节数，于是装出来的是新旧混合的代码。
+    现在先比大小（便宜），再比 sha256（准）。
+    """
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+        return sha256_file(a) == sha256_file(b)
+    except Exception:
+        return False
 
 
 def copy_tree_now(src, target, skip=("Xiyu.exe",)):
@@ -364,11 +476,8 @@ def copy_tree_now(src, target, skip=("Xiyu.exe",)):
             if rel in skip:
                 continue
             dst = os.path.join(target, rel)
-            try:
-                if os.path.exists(dst) and os.path.getsize(dst) == os.path.getsize(full):
-                    continue
-            except Exception:
-                pass
+            if os.path.exists(dst) and _same_file(full, dst):
+                continue
             d = os.path.dirname(dst)
             try:
                 if d and not os.path.isdir(d):
@@ -401,13 +510,22 @@ def _sh_quote(s):
     return "'" + str(s).replace("'", "'\\''") + "'"
 
 
-def apply_update_posix(archive_path, target=None, launch=True, pid=None, launch_args=None):
+def apply_update_posix(archive_path, target=None, launch=True, pid=None, launch_args=None,
+                       digest=""):
     """Linux / macOS 上的自动替换，思路和 Windows 一样：
 
     程序还活着的时候先把除本体可执行文件以外的内容换掉，退出后由一个 shell 脚本
     等进程结束、补写剩下的文件（Linux 就一个 onefile 的 Xiyu，macOS 是整个 .app），
     校验字节数一致后删包、重启。全程写日志到 $TMPDIR/XiyuUpdate/apply_update.log。
+
+    digest 非空时会在动手前再核一次哈希：从「下载完」到「真正替换」中间隔了几分钟，
+    这段时间里文件完全可能被别的东西改掉。
     """
+    if digest:
+        ok, why = _verify(archive_path, {"digest": digest})
+        if not ok:
+            log("拒绝替换 %s：%s" % (archive_path, why))
+            raise RuntimeError("安装包校验没通过（%s），已中止更新。" % why)
     target = os.path.abspath(target or install_dir())
     pid = pid or os.getpid()
     base = os.path.join(tempfile.gettempdir(), "XiyuUpdate")
@@ -436,7 +554,12 @@ def apply_update_posix(archive_path, target=None, launch=True, pid=None, launch_
         if os.path.isdir(stage):
             shutil.rmtree(stage, ignore_errors=True)
         with tarfile.open(archive_path) as t:
-            t.extractall(stage)
+            # filter="data" 会挡掉绝对路径、..、设备文件、以及跑到解压目录外的链接；
+            # 3.12 起是默认值，但 3.9/3.10/3.11 上必须显式传，否则恶意 tar 能写到 ~/.bashrc。
+            try:
+                t.extractall(stage, filter="data")
+            except TypeError:
+                t.extractall(stage)
         entries = [n for n in os.listdir(stage) if not n.startswith(".")]
         src_dir = os.path.join(stage, entries[0]) if len(entries) == 1 and \
             os.path.isdir(os.path.join(stage, entries[0])) else stage
@@ -522,15 +645,21 @@ rm -f "$0"
     return script
 
 
-def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None):
+def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None, digest=""):
     """等当前进程退出后把新目录换进去，再重新启动。返回脚本路径。
 
-    做法是"先解压到同级隐藏目录，再两次目录改名对调"，全程不碰单个文件：
-    原地覆盖一定会撞上被占用（杀软在扫、残留句柄），换目录只动目录项，几乎不会失败。
+    当前实现是「先在程序开着的时候逐文件覆盖，退出后再由脚本补写被占用的几个文件」。
+    （原来的双目录改名对调已经不存在了，见 docs/PROJECT_NOTES.md，
+      这里是分两批替换、失败时会保留原有安装包并写日志。）
     """
+    if digest:
+        ok, why = _verify(zip_path, {"digest": digest})
+        if not ok:
+            log("拒绝替换 %s：%s" % (zip_path, why))
+            raise RuntimeError("安装包校验没通过（%s），已中止更新。" % why)
     if sys.platform != "win32":
         return apply_update_posix(zip_path, target=target, launch=launch,
-                                  pid=pid, launch_args=launch_args)
+                                  pid=pid, launch_args=launch_args, digest="")
     target = target or install_dir()
     exe = exe_path() or os.path.join(target, "Xiyu.exe")
     pid = pid or os.getpid()

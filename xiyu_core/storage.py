@@ -23,6 +23,7 @@ DEFAULT_CONFIG = {
     "close_to_tray": True,
     "auto_update": True,
     "update_policy": "all",
+    "auto_download": False,
     "silent_update": True,
     "notify_update": True,
     "autostart": False,
