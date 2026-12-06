@@ -1,26 +1,74 @@
-"""通用小组件：Canvas 圆角按钮。"""
-import time
+"""通用小组件：Canvas 圆角按钮，以及跨线程回调队列。"""
+import queue
 import tkinter as tk
 import tkinter.font as tkfont
 
 from .theme import C_ACCENT, font, round_rect
 
+# 子线程不许碰 Tk。所有"算完了要更新界面"的回调都走这个队列，
+# 由主线程上的一个定时泵取出来执行——不是重试 after，是真的入队。
+_UI_QUEUE = queue.Queue()
+_PUMP_STARTED = False
 
-def ui_call(widget, fn, tries=3):
-    """从子线程把回调塞回主线程。
 
-    Tk 的 after 底层是 tk.call；主线程不在 mainloop 里的时候（wait_window 嵌套循环、
-    窗口正在销毁）它会抛 RuntimeError: main thread is not in main loop。
-    子线程里没人接这个异常，会直接把流程打断。这里重试几次，还是不行就放弃——
-    那种情况基本就是程序正在退出，界面已经不需要更新了。
+def ui_pump_start(root, interval=40):
+    """在主线程里调用一次，把界面回调泵挂到 root 上。
+
+    App.__init__ 和安装向导的 __init__ 各调一次；同一个 root 重复调用无害。
     """
-    for i in range(tries):
+    global _PUMP_STARTED
+    _PUMP_STARTED = True
+    _schedule(root, interval)
+
+
+def _schedule(root, interval):
+    try:
+        root.after(interval, lambda: _drain(root, interval))
+    except Exception:
+        pass
+
+
+def _drain(root, interval):
+    for _ in range(200):
         try:
-            widget.after(0, fn)
-            return True
+            fn = _UI_QUEUE.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            fn()
+        except Exception as e:
+            try:
+                from xiyu_core import updater
+                updater.log("界面回调出错：%r" % (e,))
+            except Exception:
+                pass
+    _schedule(root, interval)
+
+
+def ui_call(widget, fn=None, tries=None):
+    """子线程把回调交给主线程执行。
+
+    兼容两种写法：ui_call(self, fn) / ui_call(self.root, fn)。
+    以前是直接调 widget.after(0, fn)，会抛 RuntimeError: main thread is not in
+    main loop，重试 3 次还失败就静默丢掉——余额、测试连接的结果永远不显示，
+    还没有一行日志。现在是入队，等主线程的泵来取。
+    """
+    if fn is None:
+        fn = widget
+    if not callable(fn):
+        return False
+    _UI_QUEUE.put(fn)
+    if not _PUMP_STARTED:
+        # 极端情况（泵没启动就有人要用）：退回到一次性 after，至少还有机会显示
+        try:
+            target = widget if hasattr(widget, "after") else None
+            if target is not None:
+                target.after(0, fn)
+                return True
         except Exception:
-            time.sleep(0.05)
-    return False
+            pass
+        return False
+    return True
 
 
 def _parent_bg(master, fallback="#F5F6FA"):

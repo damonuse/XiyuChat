@@ -84,12 +84,25 @@ def save_config(cfg):
 
 
 def load_api_key():
-    return secure.load_api_key(paths.KEY_FILE)
+    """读 API Key。文件存在但解不开时抛 RuntimeError，让上层提示用户，
+    而不是静默当成"没填过"——那样用户一重填就把旧密文覆盖了。"""
+    try:
+        return secure.load_api_key(paths.KEY_FILE)
+    except Exception as e:
+        raise RuntimeError("保存的 API Key 读不出来（%s）" % e)
 
 
 def save_api_key(key):
     paths.ensure_dirs()
-    secure.save_api_key(paths.KEY_FILE, key)
+    for i in range(2):
+        try:
+            secure.save_api_key(paths.KEY_FILE, key)
+            return
+        except PermissionError:
+            # 文件被杀软/索引器短暂占用时重试一次
+            if i:
+                raise
+            time.sleep(0.2)
 
 
 # ---------------- 角色 ----------------

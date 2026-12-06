@@ -13,7 +13,7 @@ from .dialogs import SettingsWindow, CharacterDialog, MemoryWindow
 from .theme import (C_BG, C_CARD, C_TEXT, C_TEXT_SUB, C_LINE, C_ACCENT, C_ACCENT_SOFT,
                     C_DANGER, C_BANNER, C_BANNER_SUB, FONT_FAMILY, font, avatar_color,
                     round_rect)
-from .widgets import RoundButton, ui_call
+from .widgets import RoundButton, ui_call, ui_pump_start
 
 PLACEHOLDER = "说点什么…   想强行设定剧情？用【】或[]括起来，角色必须信"
 
@@ -25,8 +25,14 @@ class App:
     def __init__(self, root, scale=1.0):
         self.root = root
         self.scale = scale
+        ui_pump_start(root)          # 跨线程界面回调的唯一入口，必须在主线程起
         self.cfg = storage.load_config()
-        self.api_key = storage.load_api_key()
+        self._key_error = ""
+        try:
+            self.api_key = storage.load_api_key()
+        except Exception as e:
+            self.api_key = ""
+            self._key_error = str(e)
         self.chars = storage.load_characters()
         self.sessions = storage.load_sessions()
         self.loaded = {}          # session_id -> messages
@@ -591,7 +597,7 @@ class App:
     def _on_settings_saved(self, cfg):
         old_dir = getattr(self, "_dir_before_settings", paths.DATA_DIR)
         self.cfg = cfg
-        self.api_key = storage.load_api_key()
+        self.api_key = self._read_key()
         self._refresh_model_label()
         if old_dir != paths.DATA_DIR:
             self._reload_all()
@@ -602,7 +608,7 @@ class App:
     def _reload_all(self):
         """数据目录变化后重新读取全部数据并刷新界面。"""
         self.cfg = storage.load_config()
-        self.api_key = storage.load_api_key()
+        self.api_key = self._read_key()
         self.chars = storage.load_characters()
         self.sessions = storage.load_sessions()
         self.loaded = {}
@@ -616,9 +622,25 @@ class App:
         self._update_header()
         self._restore_last()
 
+    def _read_key(self):
+        """统一入口：读不出来时记住错误，交给界面提示，而不是静默当成空。"""
+        self._key_error = ""
+        try:
+            return storage.load_api_key()
+        except Exception as e:
+            self._key_error = str(e)
+            return ""
+
     def _first_run_check(self):
         if self.cfg.get("onboarded") and self.api_key:
             return
+        if self._key_error:
+            # 文件在、但解不开（换过用户、换过机器、DPAPI 附加熵变了）
+            messagebox.showwarning(
+                "API Key 读不出来",
+                "%s\n\n原来的密文已经改名保留为 secret.bin.unreadable-时间戳，"
+                "没有覆盖。请在设置里重新填一次 Key。" % self._key_error,
+                parent=self.root)
         self._dir_before_settings = paths.DATA_DIR
         SettingsWindow(self.root, self.cfg, self.api_key, first_run=True,
                        on_saved=self._on_settings_saved)
@@ -862,6 +884,7 @@ class App:
         以前没有兜底：_handle/render 抛一次异常，下面那行 after 就再也执行不到，
         泵永久停摆，窗口还活着、还能打字，但发出去没任何反应——最难查的那种假死。
         """
+        bad = False
         try:
             try:
                 while True:
@@ -875,6 +898,7 @@ class App:
             except queue.Empty:
                 pass
             except Exception as e:
+                bad = True
                 updater.log("poll 处理回复时出错：%r" % (e,))
                 self._poll_errors = getattr(self, "_poll_errors", 0) + 1
                 if self._poll_errors <= 3:
@@ -903,8 +927,12 @@ class App:
             except queue.Empty:
                 pass
             except Exception as e:
+                bad = True
                 updater.log("poll 处理界面事件时出错：%r" % (e,))
         finally:
+            if not bad:
+                # 只要这一轮没出错就把计数清掉，否则攒满 3 次以后提示行再也不报了
+                self._poll_errors = 0
             try:
                 self.root.after(60, self._poll)
             except Exception:
@@ -1057,8 +1085,18 @@ class App:
             return
         if self.cfg.get("update_policy", "all") == "off":
             return
-        if updater.pending_apply_retry(paths.VERSION):
-            self.upd_label.configure(text="上次自动更新没换成，点这里重试一次")
+        fails = updater.pending_apply_retry(paths.VERSION)
+        if fails >= 3:
+            # 同一版本连换三次都没成，别再来第四轮了，直接让人手动下载
+            self.upd_label.configure(
+                text="自动更新连续失败 %d 次（日志在数据目录的 app.log），点这里手动下载" % fails)
+            try:
+                self.upd_bar.pack(fill="x", after=self.banner)
+            except Exception:
+                self.upd_bar.pack(fill="x")
+            return
+        if fails:
+            self.upd_label.configure(text="上次自动更新没换成（第 %d 次），点这里重试一次" % fails)
             try:
                 self.upd_bar.pack(fill="x", after=self.banner)
             except Exception:
@@ -1115,7 +1153,11 @@ class App:
             self.tray.notify("戏语有新版本", "%s 可以更新了，点主界面上的提示条。" % info["version"])
 
     def _update_now(self, quiet=False):
-        if not self.update_info or self._updating:
+        if self._updating:
+            return
+        if not self.update_info:
+            # 没有版本信息（比如连续失败后点了"手动下载"那条提示）→ 直接打开发布页
+            updater.open_release_page()
             return
         info = self.update_info
         if not info.get("trusted"):
@@ -1176,11 +1218,12 @@ class App:
         self.upd_label.configure(text="下载完成，正在重启安装…")
         hidden = START_HIDDEN and bool(self.cfg.get("silent_update", True))
         digest = (getattr(self, "update_asset", None) or {}).get("digest", "")
+        want = (self.update_info or {}).get("version", "")
         updater.note_apply(paths.VERSION)
         try:
             updater.apply_update(path, target=updater.install_dir(),
                                  launch_args=("--tray" if hidden else ""),
-                                 digest=digest)
+                                 digest=digest, version=want)
         except Exception as e:
             self._updating = False
             updater.log("替换失败：%s" % e)

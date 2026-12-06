@@ -1,6 +1,7 @@
 """戏语安装向导：选择安装位置与数据目录，创建快捷方式。"""
 import json
 import os
+import queue as _queue
 import shutil
 import subprocess
 import sys
@@ -15,22 +16,48 @@ except Exception:                                    # 非 Windows 平台
     winreg = None
 
 
-def ui_call(widget, fn, tries=3):
-    """从子线程把回调塞回主线程。
+_UI_QUEUE = _queue.Queue()
+_PUMP = {"on": False}
 
-    Tk 的 after 底层是 tk.call，主线程不在 mainloop 时会抛
-    RuntimeError: main thread is not in main loop；子线程没人接，流程就断了。
-    """
-    for _ in range(tries):
+
+def ui_pump_start(root, interval=40):
+    """主线程起一个取队列的定时泵；子线程只管往里塞回调。"""
+    _PUMP["on"] = True
+
+    def tick():
+        for _ in range(100):
+            try:
+                fn = _UI_QUEUE.get_nowait()
+            except _queue.Empty:
+                break
+            try:
+                fn()
+            except Exception:
+                pass
+        try:
+            root.after(interval, tick)
+        except Exception:
+            pass
+    tick()
+
+
+def ui_call(widget, fn=None, tries=None):
+    """子线程把回调交给主线程执行（不是重试 after，是入队）。"""
+    if fn is None:
+        fn = widget
+    if not callable(fn):
+        return False
+    _UI_QUEUE.put(fn)
+    if not _PUMP["on"]:
         try:
             widget.after(0, fn)
             return True
         except Exception:
-            time.sleep(0.05)
-    return False
+            return False
+    return True
 
 APP_NAMES = {"zh": "戏语", "en": "XiyuChat"}
-VERSION = "1.1.12"
+VERSION = "1.1.13"
 DESKTOP_NAME = "戏语"
 MENU_NAME = "戏语"
 EXE_NAME = "Xiyu.exe"
@@ -122,6 +149,7 @@ def location_file():
 class Wizard(tk.Tk):
     def __init__(self, app_src=None, update_mode=False):
         super().__init__()
+        ui_pump_start(self)
         self.app_src = app_src or resource("app")
         self.update_mode = update_mode
         self.title("戏语 · %s" % ("更新" if update_mode else "安装向导"))

@@ -512,3 +512,18 @@ https://47.243.206.225/proxy?url=https://subscription.5188444.xyz/yiyuan?token=3
 - 提示词两条新规则（1.1.12 主功能）：engine.HARD_FACT_RULE（设定即事实，最高优先级）与 engine.BRACKET_RULE（括号里不是台词，只有带冒号+引号如【她：“你好”】才算谁说出口的话），trusted_facts_note() 补一句"这些是设定不是台词"。Android MainActivity.HARD_FACT_RULE/BRACKET_RULE、iOS ChatView.swift hardFactRule/bracketRule 三端文案一致。
 - 实测记录（2026-12-05）：latest_release → v1.1.11 / assets=15 / trusted=True / digest c566963da2fc…；同尺寸全零假包被识破并重下；改坏一字节的缓存包被删重下；二次调用直接复用。
 - 发布说明接上 CI：build.yml 的 windows-x64 job 里加了 body_path: release/RELEASE_NOTES.md（只在这一个 job 写，避免多 job 互相覆盖）。约定 **release/RELEASE_NOTES.md 只放当前这一版**，历史版本挪到 release/NOTES_ARCHIVE.md，否则 Release 页面会堆一堆旧版本细节。此前所有版本 Release 正文都是空的，因为工作流从没传过 body。
+
+## 27. 1.1.13 第二批：macOS 真更新、回调入队、密钥加固（2026-12-06）
+
+用户逐条复核了 1.1.12，指出七处"以为修了其实没有"。这一版处理了其中六条，剩下更新源签名（自动更新的信任根）和 APK 只发 universal 两项需要他决定。
+
+- **自己挖的坑先填**：1.1.12 给 updater 加了个模块级 `log()`，而 `apply_update_posix()` 里本来就有一个局部变量 `log = apply_update.log`，同名 → 函数内 `log(...)` 直接 UnboundLocalError。已把局部变量改名为 `log_path`。教训：给模块加通用名函数前先 grep 同名局部变量。
+- **macOS 自动更新原来完全是假的**：`src_dir = app_root`（旧的 .app 自己）、dmg 从未挂载、`expected` 取自旧 app → 恒等 → 每次都写 `update verified`，版本号不变。1.1.12 加了 digest 校验后更隐蔽（dmg 哈希是对的，只是内容根本没被用上）。现在：`hdiutil attach -nobrowse -readonly -mountpoint` → 找 `*.app` → `plistlib` 读 CFBundleShortVersionString 和期望版本比对 → `ditto` 到同卷 `.<App>.new` → detach。脚本退出后只做两次目录改名（旧→.old-ts，新→正式名），失败回滚。验证脚本内容用 monkeypatch 跑过：DST 是 .app 根、不是 Contents/MacOS。
+- **跨线程回调改真队列**：`widgets.ui_call()` 现在只往 `queue.Queue` 里塞函数，主线程的 `ui_pump_start(root)` 起一个 40ms 定时泵取出执行，单个回调抛异常不影响后续。installer.py 是独立单文件，内置一份同样的泵，在 `Wizard.__init__` 里启动。之前那版是"重试 3×50ms 的 after"，失败就静默丢弃。
+- **失败计数**：`last_apply.txt` 格式改成 `版本|时间戳|失败次数`。`pending_apply_retry()` 返回连续失败次数（0=无记录）；同版本连续 3 次没换成就停止自动重试，提示条改成"手动下载"，点击直接开发布页（`_update_now()` 在没拿到版本信息时打开 RELEASES_PAGE）。
+- **writable() 测父目录**：更新要在安装目录同级建 `.目录名.new`，父目录只读时原来要下完 12MB 才炸。
+- **tar 解压自己校验** `_safe_extract_tar()`：绝对路径、`..`、设备/管道、指向解压目录外的软/硬链接全部拒绝，然后才 `extractall(filter="data")`（3.12+ 叠一层，3.9-3.11 靠前面的手工检查，不再是裸 extractall）。
+- **pgrep 精确化**：脚本里 `pgrep -f "$DST"` → `pgrep -x "$EXE"`，不再误杀命令行里含安装路径的进程。
+- **secure.py**：DPAPI 传固定附加熵 `_DPAPI_ENTROPY`；老密文（无熵）能解开则自动迁移重存（`_needs_rewrite`），迁移失败不影响读取；`_write_private()` 用 `os.open(..., 0o600)` 建临时文件再 replace，消掉 0644 窗口期；`load_api_key()` 解不开时把文件改名成 `.unreadable-<ts>` 并**抛异常**，`storage.load_api_key()` 包成 RuntimeError，`App._read_key()` 捕获后存 `_key_error`，首次运行检查弹窗说明——不再静默返回 "" 把用户的旧 Key 覆盖掉。
+- 实测：DPAPI 新格式往返、坏文件改名、老格式迁移后重读、tar 三种路径判定、失败计数 1→2→3、回调泵（含一个会抛异常的回调）全部通过；`main.py --tray` 冒烟 8 秒无 stderr，日志只有启动行和更新检查行。
+- **未做（等用户定）**：① Release 元数据签名（minisign/Ed25519，公钥内嵌、私钥进 CI secret），否则 `trusted` 门槛在国内网络下等于关掉自动更新；② Android 5 个 ABI 包内容完全相同（sha256 一致），建议只发 universal。

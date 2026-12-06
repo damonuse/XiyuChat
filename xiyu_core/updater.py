@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import ssl
@@ -351,27 +352,51 @@ def exe_path():
 
 
 def writable(path):
-    try:
-        t = os.path.join(path, ".write_test")
-        with open(t, "w", encoding="utf-8") as f:
-            f.write("1")
-        os.remove(t)
-        return True
-    except Exception:
-        return False
+    """目录可写吗。更新时不只是往安装目录写，还要在同级父目录建 stage
+    （.目录名.new），所以父目录也得测——以前只测安装目录，父目录只读的
+    时候会把 12MB 下完才在解压那一步炸掉。"""
+    for p in (path, os.path.dirname(os.path.abspath(path))):
+        try:
+            t = os.path.join(p, ".write_test")
+            with open(t, "w", encoding="utf-8") as f:
+                f.write("1")
+            os.remove(t)
+        except Exception:
+            return False
+    return True
 
 
 APPLY_MARK = os.path.join(tempfile.gettempdir(), "XiyuUpdate", "last_apply.txt")
 
 
-def note_apply(version):
-    """替换脚本已经拉起来了，记一笔；换成功了版本号会变，下次启动就对不上了。"""
+def _read_mark():
+    """返回 (version, ts, fails)；文件不存在或坏了返回 None。"""
+    try:
+        with open(APPLY_MARK, encoding="utf-8") as f:
+            parts = f.read().strip().split("|")
+        ver, ts = parts[0], int(parts[1])
+        fails = int(parts[2]) if len(parts) > 2 else 0
+        return ver, ts, fails
+    except Exception:
+        return None
+
+
+def _write_mark(ver, ts, fails):
     try:
         os.makedirs(os.path.dirname(APPLY_MARK), exist_ok=True)
         with open(APPLY_MARK, "w", encoding="utf-8") as f:
-            f.write("%s|%d" % (version, int(time.time())))
+            f.write("%s|%d|%d" % (ver, int(ts), int(fails)))
     except Exception:
         pass
+
+
+def note_apply(version):
+    """替换脚本已经拉起来了，记一笔。换成功了版本号就会变，下次启动记录自动作废。"""
+    prev = _read_mark()
+    fails = 0
+    if prev and prev[0] == str(version):
+        fails = prev[2]        # 同一版再来一次，保留之前的失败次数
+    _write_mark(str(version), time.time(), fails)
 
 
 def clear_apply_mark():
@@ -381,25 +406,28 @@ def clear_apply_mark():
         pass
 
 
-def pending_apply_retry(current_version, within=1800):
-    """上次拉起了替换、但半小时内还是同一个版本号 → 那次没换成功。
+def pending_apply_retry(current_version, within=30, limit=3):
+    """上次拉起了替换、但版本号还是没变 → 那次没换成功。
 
-    这时候别一启动又自动更新，否则旧实例每次开机失败一次，日志里能看到
-    一轮接一轮的 apply，永远修不好。
+    返回已经连续失败的次数（0 表示没有待处理的记录）。
+    within 只用来排除"脚本刚拉起来还没跑完"的几十秒，过了这个点还同版本就是真失败。
+    连续到 limit 次就不再自动重试：以前只记「版本|时间」，30 分钟后重来一遍，
+    用户开机一轮又一轮失败，日志里全是 apply，永远好不了。
     """
-    try:
-        with open(APPLY_MARK, encoding="utf-8") as f:
-            ver, ts = f.read().strip().split("|")
-        ts = int(ts)
-    except Exception:
-        return False
+    mark = _read_mark()
+    if not mark:
+        return 0
+    ver, ts, fails = mark
     if ver != str(current_version):
-        clear_apply_mark()
-        return False
-    if time.time() - ts > within:
-        clear_apply_mark()
-        return False
-    return True
+        clear_apply_mark()          # 成功换过版了，记录作废
+        return 0
+    if time.time() - ts < within:
+        return fails                 # 刚拉起，等这一轮结果
+    fails += 1
+    _write_mark(ver, time.time(), fails)
+    if fails >= limit:
+        log("同一版本已连续 %d 次替换失败，停止自动重试（%s）" % (fails, ver))
+    return fails
 
 
 def zip_root(zip_path):
@@ -510,8 +538,43 @@ def _sh_quote(s):
     return "'" + str(s).replace("'", "'\\''") + "'"
 
 
+def _safe_extract_tar(t, dest):
+    """解 tar 前逐个成员检查路径。
+
+    3.9/3.10 上没有 filter="data"，以前那个 except TypeError 直接回退成裸
+    extractall，等于没设防——恶意 tar 里的 ../../.bashrc 或者指向 /etc 的软链接
+    照样写出去。这里自己校验：绝对路径、.. 逃逸、设备/管道、指向外面的链接，
+    一律拒绝。3.12+ 再叠一层 filter="data"。
+    """
+    dest_abs = os.path.abspath(dest)
+    for m in t.getmembers():
+        name = m.name.replace("\\", "/")
+        if name.startswith("/") or ".." in name.split("/"):
+            raise RuntimeError("安装包里有可疑路径：%s" % m.name)
+        if m.isdev() or m.isfifo():
+            raise RuntimeError("安装包里有设备文件：%s" % m.name)
+        if m.issym() or m.islnk():
+            link = os.path.abspath(os.path.join(dest_abs, m.linkname))
+            if not (link == dest_abs or link.startswith(dest_abs + os.sep)):
+                raise RuntimeError("安装包里有指向外部的链接：%s -> %s" % (m.name, m.linkname))
+    try:
+        t.extractall(dest, filter="data")
+    except TypeError:
+        t.extractall(dest)
+
+
+def _bundle_version(app_path):
+    """读 .app 的 CFBundleShortVersionString，用来确认 dmg 里真的是要装的那一版。"""
+    try:
+        with open(os.path.join(app_path, "Contents", "Info.plist"), "rb") as f:
+            data = plistlib.load(f)
+        return str(data.get("CFBundleShortVersionString") or "")
+    except Exception:
+        return ""
+
+
 def apply_update_posix(archive_path, target=None, launch=True, pid=None, launch_args=None,
-                       digest=""):
+                       digest="", version=""):
     """Linux / macOS 上的自动替换，思路和 Windows 一样：
 
     程序还活着的时候先把除本体可执行文件以外的内容换掉，退出后由一个 shell 脚本
@@ -530,7 +593,7 @@ def apply_update_posix(archive_path, target=None, launch=True, pid=None, launch_
     pid = pid or os.getpid()
     base = os.path.join(tempfile.gettempdir(), "XiyuUpdate")
     os.makedirs(base, exist_ok=True)
-    log = os.path.join(base, "apply_update.log")
+    log_path = os.path.join(base, "apply_update.log")     # 注意别叫 log，会盖住模块里的 log()
     script = os.path.join(base, "apply_update.sh")
     pending = os.path.join(base, "pending.txt")
     exe = exe_path() or os.path.join(target, "Xiyu")
@@ -538,28 +601,59 @@ def apply_update_posix(archive_path, target=None, launch=True, pid=None, launch_
     is_mac = sys.platform == "darwin" or archive_path.lower().endswith(".dmg")
 
     if is_mac:
-        # .app 的 Contents/MacOS → 回到 .app 根
+        # 以前这里是 src_dir = app_root，也就是"拿旧的 .app 覆盖它自己"：
+        # dmg 从头到尾没挂载，expected 取自旧 app 自己 → 永远对得上 →
+        # 每个启动周期都"更新成功"一次，版本号一动不动。
+        # 现在真的挂载 dmg、取出里面的 .app、核对版本，再整包换。
         app_root = os.path.abspath(os.path.join(target, "..", ".."))
-        src_dir = app_root
-        expected = 0
+        mnt = os.path.join(base, "mnt-%d" % int(time.time()))
+        stage = os.path.join(os.path.dirname(app_root), "." + os.path.basename(app_root) + ".new")
+        if os.path.isdir(stage):
+            shutil.rmtree(stage, ignore_errors=True)
+        os.makedirs(mnt, exist_ok=True)
+        try:
+            subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly",
+                            "-mountpoint", mnt, archive_path],
+                           check=True, capture_output=True)
+            names = [n for n in os.listdir(mnt) if n.endswith(".app")]
+            if not names:
+                raise RuntimeError("dmg 里没有找到 .app")
+            src_app = os.path.join(mnt, names[0])
+            got = _bundle_version(src_app)
+            if version and got and got != version:
+                raise RuntimeError("dmg 里的版本是 %s，不是要装的 %s" % (got, version))
+            # ditto 会保留符号链接和扩展属性，比 cp -R 靠谱；也不用先关程序
+            subprocess.run(["ditto", src_app, stage], check=True, capture_output=True)
+        except Exception as e:
+            shutil.rmtree(stage, ignore_errors=True)
+            try:
+                subprocess.run(["hdiutil", "detach", mnt, "-force"], capture_output=True)
+            except Exception:
+                pass
+            log("macOS 准备新版本失败：%s" % e)
+            raise RuntimeError("准备新版本失败：%s" % e)
+        finally:
+            try:
+                subprocess.run(["hdiutil", "detach", mnt, "-force"], capture_output=True)
+            except Exception:
+                pass
+            shutil.rmtree(mnt, ignore_errors=True)
+        src_dir = stage
         rels = []
         expected_rel = "Contents/MacOS/" + exe_name
         try:
-            expected = os.path.getsize(os.path.join(app_root, expected_rel))
+            expected = os.path.getsize(os.path.join(stage, expected_rel))
         except Exception:
             expected = 0
-        stage = ""
+        if not expected:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise RuntimeError("新版本里没有可执行文件，放弃替换")
     else:
         stage = os.path.join(os.path.dirname(target), "." + os.path.basename(target) + ".new")
         if os.path.isdir(stage):
             shutil.rmtree(stage, ignore_errors=True)
         with tarfile.open(archive_path) as t:
-            # filter="data" 会挡掉绝对路径、..、设备文件、以及跑到解压目录外的链接；
-            # 3.12 起是默认值，但 3.9/3.10/3.11 上必须显式传，否则恶意 tar 能写到 ~/.bashrc。
-            try:
-                t.extractall(stage, filter="data")
-            except TypeError:
-                t.extractall(stage)
+            _safe_extract_tar(t, stage)
         entries = [n for n in os.listdir(stage) if not n.startswith(".")]
         src_dir = os.path.join(stage, entries[0]) if len(entries) == 1 and \
             os.path.isdir(os.path.join(stage, entries[0])) else stage
@@ -586,9 +680,11 @@ LOG=%s
 PENDING=%s
 DST=%s
 SRC=%s
+STAGE=%s
 EXE=%s
 EXPECTED=%s
 PID=%s
+IS_MAC=%s
 say() { echo "[$(date +%%H:%%M:%%S)] $*" >> "$LOG"; }
 say "start, waiting for pid $PID"
 i=0
@@ -597,42 +693,66 @@ while kill -0 "$PID" 2>/dev/null; do
   i=$((i+1))
   if [ "$i" -gt 20 ]; then say "pid still alive, kill -9"; kill -9 "$PID" 2>/dev/null; break; fi
 done
-# 别的实例也一起清掉，否则文件还是被锁着
-OTHER=$(pgrep -f "$DST" | grep -v "$PID")
+# 只按进程名精确匹配，别用 pgrep -f "$DST"：
+# 那样只要命令行里出现安装路径（编辑器、终端里 grep 一下）就会被一起 kill -9。
+OTHER=$(pgrep -x "$EXE" 2>/dev/null | grep -v "^$PID$")
 if [ -n "$OTHER" ]; then say "stopping other instances: $OTHER"; kill $OTHER 2>/dev/null; sleep 2; fi
 OK=0
-n=1
-while [ "$n" -le 3 ]; do
-  copied=0
-  errs=0
-  if [ -f "$PENDING" ]; then
-    while IFS= read -r rel; do
-      [ -z "$rel" ] && continue
-      s="$SRC/$rel"; t="$DST/$rel"
-      [ -f "$s" ] || continue
-      mkdir -p "$(dirname "$t")"
-      cp -f "$s" "$t" && copied=$((copied+1)) || { errs=$((errs+1)); say "copy error: $rel"; }
-    done < "$PENDING"
+if [ "$IS_MAC" = "1" ]; then
+  # macOS：新 .app 在程序还活着的时候已经 ditto 到同卷的 STAGE 里，
+  # 这里只做两次目录改名——旧的重命名成 .old，新的改到正式名，失败就换回来。
+  if [ -d "$STAGE" ]; then
+    BAK="$DST.old-$(date +%%s)"
+    if mv "$DST" "$BAK" 2>/dev/null; then
+      if mv "$STAGE" "$DST" 2>/dev/null; then
+        OK=1; say "swapped app bundle"
+        rm -rf "$BAK" 2>/dev/null
+      else
+        say "swap failed, rolling back"
+        mv "$BAK" "$DST" 2>/dev/null
+      fi
+    else
+      say "cannot move old bundle"
+    fi
+  else
+    say "stage missing: $STAGE"
   fi
-  say "attempt $n: copied=$copied errors=$errs"
-  size=$(wc -c < "$DST/$EXE" 2>/dev/null | tr -d ' ')
-  if [ -n "$size" ] && [ "$size" = "$EXPECTED" ] && [ "$errs" = 0 ]; then OK=1; say "update verified"; break; fi
-  n=$((n+1))
-  sleep 2
-done
+else
+  n=1
+  while [ "$n" -le 3 ]; do
+    copied=0
+    errs=0
+    if [ -f "$PENDING" ]; then
+      while IFS= read -r rel; do
+        [ -z "$rel" ] && continue
+        s="$SRC/$rel"; t="$DST/$rel"
+        [ -f "$s" ] || continue
+        mkdir -p "$(dirname "$t")"
+        cp -f "$s" "$t" && copied=$((copied+1)) || { errs=$((errs+1)); say "copy error: $rel"; }
+      done < "$PENDING"
+    fi
+    say "attempt $n: copied=$copied errors=$errs"
+    size=$(wc -c < "$DST/$EXE" 2>/dev/null | tr -d ' ')
+    if [ -n "$size" ] && [ "$size" = "$EXPECTED" ] && [ "$errs" = 0 ]; then OK=1; say "update verified"; break; fi
+    n=$((n+1))
+    sleep 2
+  done
+fi
 if [ "$OK" = "1" ]; then
-  chmod +x "$DST/$EXE" 2>/dev/null
+  [ "$IS_MAC" = "1" ] || chmod +x "$DST/$EXE" 2>/dev/null
   rm -f %s
-  [ -n "%s" ] && rm -rf %s
+  rm -rf %s
   say "restarting"
   %s
 else
-  say "UPDATE FAILED, archive kept"
+  say "UPDATE FAILED, archive kept"; echo "1" > "$LOG.failed"
 fi
 rm -f "$0"
-""" % (_sh_quote(log), _sh_quote(pending), _sh_quote(target), _sh_quote(src_dir),
-       _sh_quote(exe_name), expected, pid,
-       _sh_quote(archive_path), stage, _sh_quote(stage), launch_line)
+""" % (_sh_quote(log_path), _sh_quote(pending),
+       _sh_quote(app_root if is_mac else target), _sh_quote(src_dir),
+       _sh_quote(stage), _sh_quote(exe_name), expected, pid,
+       "1" if is_mac else "0",
+       _sh_quote(archive_path), _sh_quote(stage), launch_line)
     with open(script, "w", encoding="utf-8", newline="\n") as f:
         f.write(body)
     try:
@@ -645,7 +765,8 @@ rm -f "$0"
     return script
 
 
-def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None, digest=""):
+def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None,
+                 digest="", version=""):
     """等当前进程退出后把新目录换进去，再重新启动。返回脚本路径。
 
     当前实现是「先在程序开着的时候逐文件覆盖，退出后再由脚本补写被占用的几个文件」。
@@ -659,7 +780,8 @@ def apply_update(zip_path, target=None, launch=True, pid=None, launch_args=None,
             raise RuntimeError("安装包校验没通过（%s），已中止更新。" % why)
     if sys.platform != "win32":
         return apply_update_posix(zip_path, target=target, launch=launch,
-                                  pid=pid, launch_args=launch_args, digest="")
+                                  pid=pid, launch_args=launch_args,
+                                  digest=digest, version=version)
     target = target or install_dir()
     exe = exe_path() or os.path.join(target, "Xiyu.exe")
     pid = pid or os.getpid()
